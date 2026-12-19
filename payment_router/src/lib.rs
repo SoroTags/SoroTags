@@ -2975,17 +2975,22 @@ mod test {
 
         let version = client.get_version();
 
-        // Convert to a Rust String for easy assertion.
-        let mut bytes = std::vec![0u8; version.len() as usize];
-        version.copy_into_slice(&mut bytes);
-        let version_str = std::str::from_utf8(&bytes).expect("version should be valid UTF-8");
+        // Copy into a fixed buffer: the crate is `no_std`, so there is no
+        // `std::vec!`, and `Vec` here is the Soroban host type.
+        let mut buf = [0u8; 32];
+        let len = version.len() as usize;
+        version.copy_into_slice(&mut buf[..len]);
+        let version_str = core::str::from_utf8(&buf[..len]).expect("version should be valid UTF-8");
 
         // Must have exactly two dots (MAJOR.MINOR.PATCH).
-        let parts: Vec<&str> = version_str.split('.').collect();
-        assert_eq!(parts.len(), 3, "version must have three components, got: {version_str}");
+        assert_eq!(
+            version_str.split('.').count(),
+            3,
+            "version must have three components, got: {version_str}"
+        );
 
         // Each part must be a non-negative integer.
-        for part in &parts {
+        for part in version_str.split('.') {
             part.parse::<u64>()
                 .unwrap_or_else(|_| panic!("version component '{part}' is not an integer"));
         }

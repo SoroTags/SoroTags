@@ -2,6 +2,7 @@
 
 const { z } = require('zod');
 const { sanitized, clampedInt, paginationFields, cursorField, optionalLookupString } = require('./common');
+const { validateMemo } = require('../utils');
 
 const RESERVED_USERNAMES = [
   'admin',
@@ -15,6 +16,10 @@ const RESERVED_USERNAMES = [
   'administrator',
 ];
 const RESERVED_USERNAME_MESSAGE = 'This username is reserved.';
+
+// Memo types whose value has a fixed format the Stellar network enforces:
+// `id` is a uint64 and `hash` is 32 bytes, sent as 64 hex characters.
+const FORMAT_CHECKED_MEMO_TYPES = ['id', 'hash'];
 
 const isReservedUsername = (username) =>
   typeof username === 'string' &&
@@ -45,9 +50,11 @@ const registerBodySchema = z
       .string({ error: 'address is required' })
       .trim()
       .min(1, 'address cannot be empty'),
-    // Memo and signature fields are only shape-checked here. validateMemo owns
-    // the cross-field pairing and per-type format rules (and their 400
-    // responses), and an empty signature legitimately means "unsigned".
+    // Memo and signature fields are only shape-checked here. The id and hash
+    // memo formats are enforced by the superRefine below; the handler's
+    // validateMemo call still owns type/memo pairing, unsupported types and the
+    // text length limit (and their 400 responses). An empty signature
+    // legitimately means "unsigned".
     // Free-text fields are sanitized against XSS payloads before reaching the
     // handler layer.
     memo_type: sanitized(z.string().trim().optional()),
@@ -59,6 +66,12 @@ const registerBodySchema = z
   .refine((value) => !isReservedUsername(value.username), {
     error: RESERVED_USERNAME_MESSAGE,
     path: ['username'],
+  })
+  .superRefine((value, ctx) => {
+    if (!value.memo || !FORMAT_CHECKED_MEMO_TYPES.includes(value.memo_type)) return;
+
+    const message = validateMemo(value.memo_type, value.memo);
+    if (message) ctx.addIssue({ code: 'custom', path: ['memo'], message });
   });
 
 /** GET /federation query. */

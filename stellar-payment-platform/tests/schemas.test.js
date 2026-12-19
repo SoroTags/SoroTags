@@ -70,7 +70,7 @@ describe('request schemas', () => {
       expect(registerBodySchema.safeParse({ ...valid, address: long }).success).toBe(true);
     });
 
-    test('leaves memo rules to validateMemo', () => {
+    test('leaves memo pairing and type rules to validateMemo', () => {
       expect(registerBodySchema.safeParse({ ...valid, memo_type: 'bogus', memo: 'x' }).success).toBe(true);
       expect(registerBodySchema.safeParse({ ...valid, memo: 'orphan' }).success).toBe(true);
     });

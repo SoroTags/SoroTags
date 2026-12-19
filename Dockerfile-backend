@@ -64,13 +64,14 @@ FROM node:lts-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 
-# Create a dedicated unprivileged `node` group/user and run the server as it.
+# Run the server as the unprivileged `node` user. The official node images
+# already ship that user and group (uid/gid 1000), so they must not be created
+# again here: `addgroup node` fails with "group 'node' in use".
 # /app stays writable for the logs/data dirs the app creates at runtime.
 # postgresql-client provides `pg_isready`, which startup.sh polls to wait for
 # the database before running migrations. Only the client is installed (no
 # server), and the apk cache is discarded to keep the layer slim.
 RUN apk add --no-cache postgresql-client \
-	&& addgroup --system node && adduser --system --ingroup node node \
 	&& mkdir -p /app/logs /app/data \
 	&& chown node:node /app /app/logs /app/data
 

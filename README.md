@@ -480,8 +480,9 @@ errors, using the status that matches where the bad input came from:
 
 Two rules are deliberately *not* in the schemas, because the handlers own them
 and answer `400` with their own domain-specific messages: Stellar address
-format (checked with `StrKey`) and memo pairing/format (checked with
-`validateMemo`). `page` and `limit` clamp to their bounds rather than being
+format (checked with `StrKey`) and memo pairing, supported types and text
+length (checked with `validateMemo`). The formats of `id` and `hash` memos are
+part of the register schema, so a bad one answers `422`. `page` and `limit` clamp to their bounds rather than being
 rejected, so `?limit=1000` still returns the maximum page size.
 
 ## Detailed Endpoint Documentation
@@ -516,6 +517,7 @@ address is its primary; reverse (`type=id`) federation lookups resolve to it.
   - `400 Bad Request`: Missing `username` or `address`.
   - `403 Forbidden` (`FORBIDDEN`): Username is reserved.
   - `409 Conflict`: Username already taken, or the address already has the maximum of 5 usernames.
+  - `422 Unprocessable Entity` (`VALIDATION_FAILED`): The body failed its schema, e.g. a `hash` memo that is not 64 hex characters or an `id` memo that is not a uint64.
   - `500 Internal Server Error`: Database lookup or insertion failed.
 
 ### `GET /lookup`
@@ -771,6 +773,11 @@ Upon successful deployment, the tool automatically updates the contract address 
 - The React dashboard runs on `http://localhost:3000` in dev (Vite) and provides the UI.
 - The dashboard calls the Node.js API at `http://localhost:5000` via `VITE_API_BASE` and a `/api` proxy.
 - The Soroban contract handles on-chain payment routing logic.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for prerequisites, local setup, how to
+run each test suite, and the pull request conventions.
 
 ## License
 

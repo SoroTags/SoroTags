@@ -18,7 +18,11 @@ jest.mock('../prismaClient', () => ({
   }
 }));
 
+const express = require('express');
+const request = require('supertest');
 const { validateMemo } = require('../server');
+const { registerBodySchema } = require('../src/schemas');
+const { validateSchema } = require('../src/middleware/validateSchema');
 
 describe('validateMemo', () => {
   it('returns null if both memoType and memo are absent', () => {
@@ -166,5 +170,53 @@ describe('validateMemo', () => {
       expect(validateMemo('text', ['hello'])).toBe('memo must be a string.');
       expect(validateMemo('id', [1, 2, 3])).toBe('memo must be a string.');
     });
+  });
+});
+
+describe('registerBodySchema memo format', () => {
+  const app = express();
+  app.use(express.json());
+  app.post('/register', validateSchema({ body: registerBodySchema }), (req, res) => {
+    res.json({ memo_type: req.body.memo_type, memo: req.body.memo });
+  });
+
+  const register = (memoType, memo) =>
+    request(app)
+      .post('/register')
+      .send({ username: 'alice123', address: 'GABC123XYZ456789', memo_type: memoType, memo });
+
+  it.each([
+    ['text', 'hello world'],
+    ['id', '0'],
+    ['id', '18446744073709551615'],
+    ['hash', 'a1'.repeat(32)],
+    ['hash', 'AbCdEf12'.repeat(8)],
+  ])('accepts memo_type %s with memo %s', async (memoType, memo) => {
+    const res = await register(memoType, memo);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ memo_type: memoType, memo });
+  });
+
+  it.each([
+    ['id', 'notanumber', 'memo of type id must be a valid 64-bit unsigned integer.'],
+    ['id', '-1', 'memo of type id must be a valid 64-bit unsigned integer.'],
+    ['id', '18446744073709551616', 'memo of type id must be a valid 64-bit unsigned integer.'],
+    ['hash', 'g'.repeat(64), 'memo of type hash must be a 64-character hex string (32 bytes).'],
+    ['hash', 'a'.repeat(63), 'memo of type hash must be a 64-character hex string (32 bytes).'],
+    ['hash', 'a'.repeat(65), 'memo of type hash must be a 64-character hex string (32 bytes).'],
+  ])('rejects memo_type %s with memo %s', async (memoType, memo, message) => {
+    const res = await register(memoType, memo);
+    expect(res.status).toBe(422);
+    expect(res.body.error.code).toBe('VALIDATION_FAILED');
+    expect(res.body.error.details).toEqual([{ field: 'memo', message }]);
+  });
+
+  // `return` is not a supported registration memo type, so the schema passes it
+  // on and validateMemo rejects it whatever the memo looks like.
+  it('leaves memo_type return to validateMemo, which rejects it', async () => {
+    const memo = 'a'.repeat(64);
+    const res = await register('return', memo);
+    expect(res.status).toBe(200);
+    expect(validateMemo('return', memo)).toBe('memo_type must be one of: text, id, hash.');
   });
 });

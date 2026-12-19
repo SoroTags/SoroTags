@@ -6,26 +6,71 @@ Thanks for your interest in improving Stellar Tags! This guide walks you through
 
 ## Prerequisites
 
-- **Node.js** 18+ and **npm** (for the frontend)
-- **Rust** (stable toolchain) and **Cargo** (for the backend)
-- **Git**
+| Tool | Version | Needed for |
+| --- | --- | --- |
+| [Git](https://git-scm.com/) | any recent | everything |
+| [Node.js](https://nodejs.org/) and npm | 22.13 or later (CI uses 22) | frontend, backend, scripts |
+| [Docker](https://docs.docker.com/get-docker/) | Compose v2 (`docker compose`) | local Postgres, Redis and Stellar network |
+| [Rust](https://rustup.rs/) and Cargo | latest stable, with the `wasm32-unknown-unknown` target | smart contract |
+| [stellar CLI](https://github.com/stellar/stellar-cli) | 27.1.0 (the version CI pins) | generating contract bindings, deploying |
+
+You only need Rust and the stellar CLI if you work on the contract:
+
+```bash
+rustup toolchain install stable
+rustup target add wasm32-unknown-unknown
+cargo install --locked stellar-cli --version 27.1.0
+```
+
+## Repository Layout
+
+- `payment-dashboard/` - React + Vite frontend.
+- `stellar-payment-platform/` - Node.js API server, using PostgreSQL through Prisma.
+- `payment_router/` - Rust/Soroban smart contract.
+
+Each part has its own dependencies, so install and run only what you need.
 
 ## Local Setup
 
 1. Fork the repository and clone your fork:
    ```bash
-   git clone https://github.com/<your-username>/stellar-tags.git
-   cd stellar-tags
+   git clone https://github.com/<your-username>/SoroTags.git
+   cd SoroTags
    ```
-2. Install frontend dependencies:
+2. Start PostgreSQL and Redis:
    ```bash
+   docker compose --profile dev up -d postgres redis
+   ```
+   Every Compose service belongs to a profile (`dev`, `full`, `test` or
+   `integration`), so a plain `docker compose up` starts nothing. See the
+   [Docker Compose profiles](README.md#docker-compose-profiles) table in the
+   README for what each one runs.
+3. Set up and start the backend on `http://localhost:5000`:
+   ```bash
+   cd stellar-payment-platform
    npm install
+   cp .env.example .env
+   npm run prisma:deploy
+   npm run db:seed
+   npm run dev
    ```
-3. Build the backend:
+   The `DATABASE_URL` in `.env.example` already matches the `dev` database.
+4. In another terminal, start the frontend:
    ```bash
-   cargo build
+   cd payment-dashboard
+   npm install --legacy-peer-deps
+   npm run dev
    ```
-4. Start the development servers as described in the [README](./README.md).
+   `payment-dashboard/.env` already points `VITE_API_BASE` at the local backend.
+5. Build the contract, if you are working on it:
+   ```bash
+   cd payment_router
+   cargo build --target wasm32-unknown-unknown --release
+   ```
+
+All supported settings are listed under
+[Environment variables](README.md#environment-variables) in the README. Never
+commit real credentials.
 
 ## Branching Strategy
 
@@ -43,16 +88,42 @@ We follow [Conventional Commits](https://www.conventionalcommits.org/):
 
 ```
 <type>(<optional scope>): <short summary>
-
-### All workspaces at once
-
-Run every test suite in sequence from the repo root with a single command:
-
-```bash
-npm run test:all
 ```
 
-This runs the frontend tests, then the backend tests, then the Soroban contract tests (`cargo test`). The command exits non-zero as soon as any suite fails, so a red result always tells you which workspace broke. CI runs this same command in the `test-all` job.
+Common types: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`. For example:
+
+```
+fix(backend): reject non-hex hash memos
+```
+
+## Code Style
+
+- **Frontend (React):** run ESLint and the type check:
+  ```bash
+  cd payment-dashboard
+  npm run lint
+  npm run typecheck
+  ```
+- **Contract (Rust):** format and lint with Clippy:
+  ```bash
+  cd payment_router
+  cargo fmt
+  cargo clippy --all-targets --all-features -- -D warnings
+  ```
+- Match the existing structure, naming, and patterns in the codebase.
+
+## Pre-commit Hook
+
+This repository uses [Husky](https://typicode.github.io/husky/) to run checks before each commit (see `.husky/pre-commit`). The hook runs:
+
+1. **Lint** — `npx lint-staged`, on the staged files.
+2. **Unit tests** — `npm run test:unit`, which runs Jest against `tests/unit` only (`--testPathPattern=tests/unit --passWithNoTests`).
+
+The hook is intentionally limited to a fast subset of tests so it completes in under 30 seconds on a modern developer machine. Integration and e2e tests, as well as Rust tests, are **not** run in the hook — they are covered by CI. A failing unit test will block the commit; fix the failure (or, if you must, bypass with `git commit --no-verify`, though CI will still enforce the checks).
+
+## Tests
+
+All changes should include or update tests where appropriate. Run the suite for every part you touched before opening a PR. Each command starts from the repository root.
 
 ### Frontend
 
@@ -61,43 +132,29 @@ cd payment-dashboard
 npm test
 ```
 
-Common types: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`.
+### Backend
 
 ```bash
 cd stellar-payment-platform
 npm test
 ```
 
-## Code Style
+Run a single file with `npx jest tests/validateMemo.test.js`. CI runs `npm run test:coverage`, which also fails when coverage drops below the thresholds in `package.json`.
 
-- **Frontend (TypeScript/JavaScript):** run ESLint before committing:
-  ```bash
-  npm run lint
-  ```
-- **Backend (Rust):** format and lint with Clippy:
-  ```bash
-  cargo fmt
-  cargo clippy -- -D warnings
-  ```
-- Match the existing structure, naming, and patterns in the codebase.
-
-## Pre-commit Hook
-
-This repository uses [Husky](https://typicode.github.io/husky/) to run checks before each commit (see `.husky/pre-commit`). The hook runs:
-
-1. **Lint** — `npm run lint` (ESLint).
-2. **Unit tests** — `npm run test:unit`, which runs Jest against `tests/unit` only (`--testPathPattern=tests/unit --passWithNoTests`).
-
-The hook is intentionally limited to a fast subset of tests so it completes in under 30 seconds on a modern developer machine. Integration and e2e tests, as well as Rust tests, are **not** run in the hook — they are covered by CI. A failing unit test will block the commit; fix the failure (or, if you must, bypass with `git commit --no-verify`, though CI will still enforce the checks).
-
-## Tests
-
-All changes should include or update tests where appropriate. Run the full test suite before opening a PR:
+### Smart contract
 
 ```bash
 cd payment_router
-cargo test
+cargo test --features testutils
 ```
+
+This can update the files in `payment_router/test_snapshots/`; commit those changes, because CI fails when they are out of date.
+
+If you changed the contract's public interface, also run `npm run generate:bindings` from the repository root and commit the updated `packages/types`.
+
+### Integration and end-to-end
+
+These need a running Docker stack. See [tests/integration/README.md](tests/integration/README.md) for the contract tests against a local Stellar network, and [stellar-payment-platform/tests/e2e/README.md](stellar-payment-platform/tests/e2e/README.md) for the API end-to-end tests.
 
 ## Pull Requests
 

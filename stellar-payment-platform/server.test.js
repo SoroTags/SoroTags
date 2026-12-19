@@ -680,8 +680,11 @@ describe('POST /register — memo validation', () => {
     const res = await request(app)
       .post('/register')
       .send({ username: 'alice', address: VALID_ADDRESS, memo_type: 'id', memo: 'notanumber' });
-    expect(res.status).toBe(400);
-    expect(res.body.error.message).toMatch(/64-bit unsigned integer/);
+    expect(res.status).toBe(422);
+    expect(res.body.error.code).toBe('VALIDATION_FAILED');
+    expect(res.body.error.details).toEqual([
+      { field: 'memo', message: expect.stringMatching(/64-bit unsigned integer/) },
+    ]);
   });
 
   test('accepts valid hash memo (64 hex chars)', async () => {
@@ -698,8 +701,11 @@ describe('POST /register — memo validation', () => {
     const res = await request(app)
       .post('/register')
       .send({ username: 'alice', address: VALID_ADDRESS, memo_type: 'hash', memo: 'tooshort' });
-    expect(res.status).toBe(400);
-    expect(res.body.error.message).toMatch(/64-character hex/);
+    expect(res.status).toBe(422);
+    expect(res.body.error.code).toBe('VALIDATION_FAILED');
+    expect(res.body.error.details).toEqual([
+      { field: 'memo', message: expect.stringMatching(/64-character hex/) },
+    ]);
   });
 
   test('rejects unknown memo_type', async () => {
