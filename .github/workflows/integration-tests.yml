@@ -61,6 +61,8 @@ jobs:
         run: npm ci
 
       - name: Start local dev stack
+        env:
+          COMMIT_SHA: ${{ github.sha }}
         run: docker compose --profile dev up -d --build
 
       - name: Wait for dev stack to be ready

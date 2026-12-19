@@ -86,6 +86,8 @@ module.exports = (redisClient) => {
  *     responses:
  *       200:
  *         description: Success
+ *       401:
+ *         $ref: '#/components/responses/TokenRejected'
  */
 router.post('/', requireAuth, requireJson, validateSchema({ body: createApiKeyBodySchema }), asyncHandler(async (req, res, next) => {
     try {
@@ -145,6 +147,8 @@ router.post('/', requireAuth, requireJson, validateSchema({ body: createApiKeyBo
  *     responses:
  *       200:
  *         description: Success
+ *       401:
+ *         $ref: '#/components/responses/TokenRejected'
  */
 router.get('/', requireAuth, asyncHandler(async (req, res, next) => {
     try {
@@ -189,6 +193,8 @@ router.get('/', requireAuth, asyncHandler(async (req, res, next) => {
  *     responses:
  *       200:
  *         description: Success
+ *       401:
+ *         $ref: '#/components/responses/TokenRejected'
  */
 router.post('/:id/revoke', requireAuth, requireJson, validateSchema({ body: revokeApiKeyBodySchema }), asyncHandler(async (req, res, next) => {
     try {
@@ -242,6 +248,8 @@ router.post('/:id/revoke', requireAuth, requireJson, validateSchema({ body: revo
  *     responses:
  *       200:
  *         description: Success
+ *       401:
+ *         $ref: '#/components/responses/TokenRejected'
  */
 router.post('/:id/rotate', requireAuth, requireJson, validateSchema({ body: rotateApiKeyBodySchema }), asyncHandler(async (req, res, next) => {
     try {

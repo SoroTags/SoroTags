@@ -1,6 +1,10 @@
 #!/bin/sh
 set -e
 
+# GET /version reports COMMIT_SHA. Render does not pass it as a build arg but
+# exposes the deployed commit at runtime as RENDER_GIT_COMMIT.
+export COMMIT_SHA="${COMMIT_SHA:-${RENDER_GIT_COMMIT:-}}"
+
 # Use the Prisma CLI bundled in node_modules. Bare `npx prisma` would silently
 # download the latest CLI (v7+) when the local one is missing, and v7 rejects
 # this schema (`url` in the datasource block, the "metrics" preview feature).

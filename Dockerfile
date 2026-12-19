@@ -14,6 +14,9 @@ COPY stellar-payment-platform/prisma ./prisma
 RUN npm install --no-audit --no-fund
 COPY stellar-payment-platform/ .
 RUN npx prisma generate
+# Commit the image was built from, reported by GET /version.
+ARG COMMIT_SHA=""
+ENV COMMIT_SHA=$COMMIT_SHA
 EXPOSE 5000
 CMD ["node", "server.js"]
 

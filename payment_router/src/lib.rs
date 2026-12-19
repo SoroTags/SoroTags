@@ -1,7 +1,7 @@
 #![no_std]
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, log, symbol_short, token, Address, BytesN,
-    Env, Symbol, Vec,
+    contract, contracterror, contractimpl, contracttype, log, symbol_short, token, Address, Bytes,
+    BytesN, Env, Symbol, Vec,
 };
 
 // ── Packed UserSpending helpers ──────────────────────────────────────────────
@@ -243,6 +243,8 @@ pub enum Error {
     /// The payment amount is zero or negative. Rejected before any other
     /// processing so meaningless transfers never touch ledger state.
     InvalidAmount = 16,
+    /// The payment memo is longer than a Stellar text memo allows (28 bytes).
+    InvalidMemo = 17,
 }
 
 /// Soroban contract that routes token payments between addresses while
@@ -261,6 +263,8 @@ impl PaymentRouter {
     const SECONDS_IN_24H: u64 = 24 * 3600;
     /// Length of the daily spending window, in seconds (24 hours).
     const DAY_SECONDS: u64 = 86_400;
+    /// Maximum memo length in bytes, matching Stellar's `MEMO_TEXT` limit.
+    const MAX_MEMO_BYTES: u32 = 28;
     const VERSION: u32 = 1;
 
     const DAY_IN_LEDGERS: u32 = 17280;
@@ -376,6 +380,7 @@ impl PaymentRouter {
         platform_treasury: &Address,
         fee_bps: i128,
         fee_cap: i128,
+        memo: Option<Bytes>,
     ) -> Result<(), Error> {
         // Require sender auth
         sender.require_auth();
@@ -527,10 +532,11 @@ impl PaymentRouter {
             Self::PERSISTENT_BUMP_AMOUNT,
         );
 
-        // Emit routed event
+        // Emit routed event. The memo is `None` when the payment carries no
+        // reconciliation reference.
         env.events().publish(
             (symbol_short!("routed"), sender.clone(), recipient.clone()),
-            amount,
+            (amount, memo),
         );
 
         log!(env, "Platform fee routed to treasury");
@@ -1267,10 +1273,13 @@ impl PaymentRouter {
     /// - `amount`: Amount to route, in the token's smallest unit (stroops for
     ///   XLM). Must be at least 1 and within the configured min/max and
     ///   daily-limit bounds.
+    /// - `memo`: Optional text reference (at most 28 bytes) published in the
+    ///   `routed` event so the recipient can reconcile the payment off-chain.
     ///
     /// # Returns
     /// `Ok(())` on success. Returns `Err(Error::InvalidAmount)` if `amount`
     /// is zero or negative (checked first, before any other validation),
+    /// `Err(Error::InvalidMemo)` if `memo` is longer than 28 bytes,
     /// `Err(Error::Paused)` if routing is
     /// paused, `Err(Error::NotInitialized)` if the contract has no admin
     /// set, `Err(Error::InvalidRecipient)` if `sender == recipient`,
@@ -1289,11 +1298,17 @@ impl PaymentRouter {
         recipient: Address,
         token_address: Address,
         amount: i128,
+        memo: Option<Bytes>,
     ) -> Result<(), Error> {
         // Reject zero/negative amounts up front: they waste ledger entries and
         // enable fee-only spam. Minimum accepted value is 1 (one stroop).
         if amount <= 0 {
             return Err(Error::InvalidAmount);
+        }
+        if let Some(memo) = &memo {
+            if memo.len() > Self::MAX_MEMO_BYTES {
+                return Err(Error::InvalidMemo);
+            }
         }
         if Self::is_frozen_internal(&env) {
             return Err(Error::ContractFrozen);
@@ -1313,6 +1328,7 @@ impl PaymentRouter {
             &platform_treasury,
             fee_bps,
             fee_cap,
+            memo,
         )
     }
 
@@ -1352,6 +1368,7 @@ impl PaymentRouter {
                 &platform_treasury,
                 fee_bps,
                 fee_cap,
+                None,
             )?;
         }
 
@@ -1583,7 +1600,7 @@ mod test {
         let (token_addr, token_client, sac) = setup_token(&env);
         sac.mint(&sender, &10_000);
 
-        let res = client.try_route_payment(&sender, &recipient, &token_addr, &0);
+        let res = client.try_route_payment(&sender, &recipient, &token_addr, &0, &None);
         assert_eq!(res.unwrap_err().unwrap(), Error::InvalidAmount);
 
         // No funds moved.
@@ -1605,7 +1622,7 @@ mod test {
         sac.mint(&sender, &10_000);
 
         for amount in [-1i128, -1000, i128::MIN] {
-            let res = client.try_route_payment(&sender, &recipient, &token_addr, &amount);
+            let res = client.try_route_payment(&sender, &recipient, &token_addr, &amount, &None);
             assert_eq!(res.unwrap_err().unwrap(), Error::InvalidAmount);
         }
         assert_eq!(token_client.balance(&sender), 10_000);
@@ -1620,7 +1637,7 @@ mod test {
         let recipient = Address::generate(&env);
         let (token_addr, _, _) = setup_token(&env);
 
-        let res = client.try_route_payment(&sender, &recipient, &token_addr, &0);
+        let res = client.try_route_payment(&sender, &recipient, &token_addr, &0, &None);
         assert_eq!(res.unwrap_err().unwrap(), Error::InvalidAmount);
     }
 
@@ -1713,7 +1730,7 @@ mod test {
         let recipient = Address::generate(&env);
         let (token_addr, token_client, sac) = setup_token(&env);
         sac.mint(&sender, &10_000);
-        client.route_payment(&sender, &recipient, &token_addr, &1000);
+        client.route_payment(&sender, &recipient, &token_addr, &1000, &None);
 
         // 100 bps of 1000 = 10, capped to min(10, 1000) = 10
         assert_eq!(token_client.balance(&new_treasury), 10);
@@ -1798,7 +1815,7 @@ mod test {
         client.emergency_freeze();
         assert!(client.is_frozen());
 
-        let res = client.try_route_payment(&sender, &recipient, &token_address, &1000);
+        let res = client.try_route_payment(&sender, &recipient, &token_address, &1000, &None);
         assert_eq!(res.unwrap_err().unwrap(), Error::ContractFrozen);
     }
 
@@ -1854,7 +1871,7 @@ mod test {
         assert!(!client.is_frozen());
 
         // Payments should work again.
-        client.route_payment(&sender, &recipient, &token_address, &1000);
+        client.route_payment(&sender, &recipient, &token_address, &1000, &None);
     }
 
     #[test]
@@ -2060,7 +2077,7 @@ mod test {
 
         client
             .mock_all_auths()
-            .route_payment(&sender, &recipient, &token_address, &5_000);
+            .route_payment(&sender, &recipient, &token_address, &5_000, &None);
 
         let events = env.events().all();
         assert!(!events.is_empty());
@@ -2099,7 +2116,7 @@ mod test {
         client.add_supported_token(&token_address);
 
         let amount = 2_000i128;
-        client.route_payment(&sender, &recipient, &token_address, &amount);
+        client.route_payment(&sender, &recipient, &token_address, &amount, &None);
 
         let events = env.events().all();
         assert!(!events.is_empty());
@@ -2127,8 +2144,94 @@ mod test {
         assert_eq!(topic_sender, sender);
         assert_eq!(topic_recipient, recipient);
 
-        let event_amount: i128 = data.try_into_val(&env).unwrap();
+        let (event_amount, event_memo): (i128, Option<Bytes>) = data.try_into_val(&env).unwrap();
         assert_eq!(event_amount, amount);
+        assert_eq!(event_memo, None);
+    }
+
+    /// Returns the data of the last "routed" event published by the contract.
+    fn last_routed_event_data(env: &Env) -> (i128, Option<Bytes>) {
+        let mut found = None;
+        for (_, topics, data) in env.events().all().iter() {
+            if topics.len() != 3 {
+                continue;
+            }
+            let topic0: Symbol = topics.get(0).unwrap().try_into_val(env).unwrap();
+            if topic0 == symbol_short!("routed") {
+                found = Some(data);
+            }
+        }
+        found
+            .expect("route_payment should publish a \"routed\" event")
+            .try_into_val(env)
+            .unwrap()
+    }
+
+    #[test]
+    fn test_route_payment_with_memo_includes_it_in_event() {
+        let (env, client, _) = setup_env();
+
+        let admin = Address::generate(&env);
+        let treasury = Address::generate(&env);
+        let sender = Address::generate(&env);
+        let recipient = Address::generate(&env);
+
+        let (token_address, token_client, sac) = setup_token(&env);
+        sac.mint(&sender, &10_000);
+
+        client.initialize(&admin, &treasury, &100, &50, &PaymentRouter::MAX_AMOUNT);
+
+        let memo = Some(Bytes::from_slice(&env, b"INV-2026-0042"));
+        client.route_payment(&sender, &recipient, &token_address, &2_000, &memo);
+
+        assert_eq!(last_routed_event_data(&env), (2_000, memo));
+        assert_eq!(token_client.balance(&recipient), 1_980);
+    }
+
+    #[test]
+    fn test_route_payment_without_memo_succeeds() {
+        let (env, client, _) = setup_env();
+
+        let admin = Address::generate(&env);
+        let treasury = Address::generate(&env);
+        let sender = Address::generate(&env);
+        let recipient = Address::generate(&env);
+
+        let (token_address, token_client, sac) = setup_token(&env);
+        sac.mint(&sender, &10_000);
+
+        client.initialize(&admin, &treasury, &100, &50, &PaymentRouter::MAX_AMOUNT);
+
+        client.route_payment(&sender, &recipient, &token_address, &2_000, &None);
+
+        assert_eq!(last_routed_event_data(&env), (2_000, None));
+        assert_eq!(token_client.balance(&recipient), 1_980);
+    }
+
+    #[test]
+    fn test_route_payment_memo_length_limit() {
+        let (env, client, _) = setup_env();
+
+        let admin = Address::generate(&env);
+        let treasury = Address::generate(&env);
+        let sender = Address::generate(&env);
+        let recipient = Address::generate(&env);
+
+        let (token_address, token_client, sac) = setup_token(&env);
+        sac.mint(&sender, &10_000);
+
+        client.initialize(&admin, &treasury, &100, &50, &PaymentRouter::MAX_AMOUNT);
+
+        // 29 bytes is one over the Stellar text memo limit.
+        let too_long = Some(Bytes::from_array(&env, &[b'a'; 29]));
+        let res = client.try_route_payment(&sender, &recipient, &token_address, &2_000, &too_long);
+        assert_eq!(res.unwrap_err().unwrap(), Error::InvalidMemo);
+        assert_eq!(token_client.balance(&sender), 10_000);
+
+        // Exactly 28 bytes is accepted.
+        let longest = Some(Bytes::from_array(&env, &[b'a'; 28]));
+        client.route_payment(&sender, &recipient, &token_address, &2_000, &longest);
+        assert_eq!(last_routed_event_data(&env), (2_000, longest));
     }
 
     #[test]
@@ -2154,7 +2257,7 @@ mod test {
         assert!(client.is_paused());
 
         // Route payment should fail when paused
-        let res = client.try_route_payment(&sender, &recipient, &token_address, &1000);
+        let res = client.try_route_payment(&sender, &recipient, &token_address, &1000, &None);
         assert_eq!(res.unwrap_err().unwrap(), Error::Paused);
 
         // Unpause via set_paused alias
@@ -2162,7 +2265,7 @@ mod test {
         assert!(!client.is_paused());
 
         // Route payment should succeed now
-        client.route_payment(&sender, &recipient, &token_address, &1000);
+        client.route_payment(&sender, &recipient, &token_address, &1000, &None);
     }
 
     #[test]
@@ -2186,7 +2289,7 @@ mod test {
 
         // Test normal fee calculation: 1% of 2000 = 20, below cap of 50
         let amount_1 = 2000i128;
-        client.route_payment(&sender, &recipient, &token_address, &amount_1);
+        client.route_payment(&sender, &recipient, &token_address, &amount_1, &None);
 
         assert_eq!(token_client.balance(&treasury), 20);
         assert_eq!(token_client.balance(&recipient), 1980);
@@ -2195,7 +2298,7 @@ mod test {
 
         // Test fee capped at 50: 1% of 8000 = 80, capped to 50
         let amount_2 = 8000i128;
-        client.route_payment(&sender, &recipient, &token_address, &amount_2);
+        client.route_payment(&sender, &recipient, &token_address, &amount_2, &None);
 
         assert_eq!(token_client.balance(&treasury), 70);
         assert_eq!(token_client.balance(&recipient), 9930);
@@ -2222,7 +2325,7 @@ mod test {
         client.add_supported_token(&token_address);
 
         // Route payment of 500 when balance is only 100
-        let res = client.try_route_payment(&sender, &recipient, &token_address, &500);
+        let res = client.try_route_payment(&sender, &recipient, &token_address, &500, &None);
         assert_eq!(res.unwrap_err().unwrap(), Error::InsufficientBalance);
     }
 
@@ -2245,10 +2348,10 @@ mod test {
         client.add_supported_token(&token_address);
 
         // Route amount up to daily limit
-        client.route_payment(&sender, &recipient, &token_address, &limit);
+        client.route_payment(&sender, &recipient, &token_address, &limit, &None);
 
         // Next payment should exceed daily limit
-        let res = client.try_route_payment(&sender, &recipient, &token_address, &2000);
+        let res = client.try_route_payment(&sender, &recipient, &token_address, &2000, &None);
         assert_eq!(res.unwrap_err().unwrap(), Error::LimitExceeded);
 
         // Advance the ledger timestamp past 24 hours to reset the daily limit.
@@ -2269,7 +2372,7 @@ mod test {
 
         // Now routing should succeed again. The first payment pushed volume past
         // VOLUME_THRESHOLD, so the halved rate applies: 2000 * 50 bps = 10.
-        client.route_payment(&sender, &recipient, &token_address, &2000);
+        client.route_payment(&sender, &recipient, &token_address, &2000, &None);
         assert_eq!(token_client.balance(&recipient), (limit - 50) + (2000 - 10));
     }
 
@@ -2308,12 +2411,12 @@ mod test {
         client.initialize(&admin, &treasury, &100, &50, &PaymentRouter::MAX_AMOUNT);
 
         // Exhaust the daily limit.
-        client.route_payment(&sender, &recipient, &token_address, &limit);
+        client.route_payment(&sender, &recipient, &token_address, &limit, &None);
 
         // 86 399 s later the window has not yet rolled over.
         advance_time(&env, PaymentRouter::DAY_SECONDS - 1);
 
-        let res = client.try_route_payment(&sender, &recipient, &token_address, &2000);
+        let res = client.try_route_payment(&sender, &recipient, &token_address, &2000, &None);
         assert_eq!(res.unwrap_err().unwrap(), Error::LimitExceeded);
     }
 
@@ -2336,12 +2439,12 @@ mod test {
         client.initialize(&admin, &treasury, &100, &50, &PaymentRouter::MAX_AMOUNT);
 
         // Exhaust the daily limit.
-        client.route_payment(&sender, &recipient, &token_address, &limit);
+        client.route_payment(&sender, &recipient, &token_address, &limit, &None);
 
         // 86 401 s later a fresh window begins.
         advance_time(&env, PaymentRouter::DAY_SECONDS + 1);
 
-        client.route_payment(&sender, &recipient, &token_address, &2000);
+        client.route_payment(&sender, &recipient, &token_address, &2000, &None);
     }
 
     #[test]
@@ -2358,7 +2461,7 @@ mod test {
 
         client.initialize(&admin, &treasury, &100, &50, &PaymentRouter::MAX_AMOUNT);
 
-        let res = client.try_route_payment(&sender, &sender, &token_address, &1000);
+        let res = client.try_route_payment(&sender, &sender, &token_address, &1000, &None);
         assert_eq!(res.unwrap_err().unwrap(), Error::InvalidRecipient);
     }
 
@@ -2392,7 +2495,7 @@ mod test {
         );
 
         // First payment: volume is 0 (< threshold), full fee applies
-        client.route_payment(&sender, &recipient, &token_address, &first_amount);
+        client.route_payment(&sender, &recipient, &token_address, &first_amount, &None);
 
         let full_fee_first = (first_amount * 100) / 10_000;
         assert_eq!(token_client.balance(&treasury), full_fee_first);
@@ -2405,7 +2508,7 @@ mod test {
         assert_eq!(client.get_effective_fee_bps(&sender), 50);
 
         // Second payment: volume > threshold, 50% discount applies
-        client.route_payment(&sender, &recipient, &token_address, &second_amount);
+        client.route_payment(&sender, &recipient, &token_address, &second_amount, &None);
 
         let discounted_fee = (second_amount * 50) / 10_000;
         assert_eq!(
@@ -2443,7 +2546,7 @@ mod test {
         assert_eq!(client.get_effective_fee_bps(&sender), 100);
 
         // Route a small payment (below threshold)
-        client.route_payment(&sender, &recipient, &token_address, &1000);
+        client.route_payment(&sender, &recipient, &token_address, &1000, &None);
 
         // Volume is 1000, far below 10,000 XLM threshold
         assert_eq!(client.get_effective_fee_bps(&sender), 100);
@@ -2481,7 +2584,7 @@ mod test {
         client.add_supported_token(&token_address);
 
         let amount = 100_000_000i128;
-        client.route_payment(&sender, &recipient, &token_address, &amount);
+        client.route_payment(&sender, &recipient, &token_address, &amount, &None);
 
         let expected_fee = 400_000i128;
         let expected_recipient_amount = amount - expected_fee;
@@ -2616,7 +2719,7 @@ mod test {
         assert!(client.is_blacklisted(&recipient));
 
         // Route payment should fail
-        let res = client.try_route_payment(&sender, &recipient, &token_address, &1000);
+        let res = client.try_route_payment(&sender, &recipient, &token_address, &1000, &None);
         assert_eq!(res.unwrap_err().unwrap(), Error::Blacklisted);
 
         // Unblacklist and try again
@@ -2625,7 +2728,7 @@ mod test {
 
         client
             .mock_all_auths()
-            .route_payment(&sender, &recipient, &token_address, &1000);
+            .route_payment(&sender, &recipient, &token_address, &1000, &None);
     }
 
     #[test]
@@ -2653,8 +2756,8 @@ mod test {
         usdc_like_admin_client.mint(&sender, &10_000);
         eurc_like_admin_client.mint(&sender, &5_000);
 
-        client.route_payment(&sender, &recipient, &usdc_like_address, &2_000);
-        client.route_payment(&sender, &recipient, &eurc_like_address, &1_000);
+        client.route_payment(&sender, &recipient, &usdc_like_address, &2_000, &None);
+        client.route_payment(&sender, &recipient, &eurc_like_address, &1_000, &None);
 
         assert_eq!(usdc_like_client.balance(&sender), 8_000);
         assert_eq!(usdc_like_client.balance(&recipient), 1_980);
@@ -2689,7 +2792,7 @@ mod test {
 
         // Reset budget before route_payment
         env.budget().reset_default();
-        client.route_payment(&sender, &recipient, &token_address, &5_000);
+        client.route_payment(&sender, &recipient, &token_address, &5_000, &None);
         let route_cpu = env.budget().cpu_instruction_cost();
         let route_mem = env.budget().memory_bytes_cost();
         log!(
@@ -2761,7 +2864,7 @@ mod test {
 
         // route_payment must succeed (not abort).
         let amount = 2_000i128;
-        client.route_payment(&sender, &recipient, &token_address, &amount);
+        client.route_payment(&sender, &recipient, &token_address, &amount, &None);
 
         // Fee (1 % of 2000 = 20) still reaches the treasury.
         assert_eq!(token_client.balance(&treasury), 20);
@@ -2860,11 +2963,11 @@ mod test {
         client.set_min_amount(&100);
 
         // Amount below the minimum must be rejected.
-        let res = client.try_route_payment(&sender, &recipient, &token_address, &99);
+        let res = client.try_route_payment(&sender, &recipient, &token_address, &99, &None);
         assert_eq!(res.unwrap_err().unwrap(), Error::AmountBelowMinimum);
 
         // A single stroop must also be rejected.
-        let res = client.try_route_payment(&sender, &recipient, &token_address, &1);
+        let res = client.try_route_payment(&sender, &recipient, &token_address, &1, &None);
         assert_eq!(res.unwrap_err().unwrap(), Error::AmountBelowMinimum);
     }
 
@@ -2884,11 +2987,11 @@ mod test {
         client.set_min_amount(&100);
 
         // Exactly at the minimum succeeds.
-        client.route_payment(&sender, &recipient, &token_address, &100);
+        client.route_payment(&sender, &recipient, &token_address, &100, &None);
         assert_eq!(token_client.balance(&recipient), 99);
 
         // Above the minimum succeeds.
-        client.route_payment(&sender, &recipient, &token_address, &1_000);
+        client.route_payment(&sender, &recipient, &token_address, &1_000, &None);
         assert_eq!(token_client.balance(&recipient), 99 + 990);
     }
 
@@ -2921,7 +3024,7 @@ mod test {
         let (token_address, _token_client, sac) = setup_token(&env);
         sac.mint(&sender, &10_000);
 
-        let res = client.try_route_payment(&sender, &recipient, &token_address, &249);
+        let res = client.try_route_payment(&sender, &recipient, &token_address, &249, &None);
         assert_eq!(res.unwrap_err().unwrap(), Error::AmountBelowMinimum);
     }
 

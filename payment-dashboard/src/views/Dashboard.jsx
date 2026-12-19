@@ -353,6 +353,7 @@ function Dashboard({
           recipient: recipientAddress,
           token_address: TOKEN_ADDRESS,
           amount: amountStroops,
+          memo: undefined, // optional; the form has no memo field yet
         });
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

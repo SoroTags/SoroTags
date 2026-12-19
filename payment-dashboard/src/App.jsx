@@ -3,11 +3,13 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { toast, Toaster } from "react-hot-toast";
 import logger from "./logger";
 import LoadingSpinner from './components/LoadingSpinner';
+import DashboardSkeleton from './components/DashboardSkeleton';
 import Dialog from './components/Dialog';
 import WalletModal from './components/WalletModal';
 import { HORIZON_BASE, API_BASE, walletKit } from './views/shared';
 
-const Dashboard = lazy(() => import('./views/Dashboard.jsx'));
+const loadDashboard = () => import('./views/Dashboard.jsx');
+const Dashboard = lazy(loadDashboard);
 const HelpPage = lazy(() => import('./views/HelpPage.jsx'));
 const AnalyticsPage = lazy(() => import('./views/AnalyticsPage.jsx'));
 const HistoryPage = lazy(() => import('./views/HistoryPage.jsx'));
@@ -293,6 +295,15 @@ const [activeView, setActiveView] = useState('dashboard')
   const [balance, setBalance] = useState(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [balanceError, setBalanceError] = useState("");
+  // True only until the first balance request of a restored session settles, so
+  // later refreshes and wallet switches never replace a dashboard in use.
+  const [isLoading, setIsLoading] = useState(() => Boolean(readStoredWalletKey()));
+
+  useEffect(() => {
+    // Fetch the dashboard chunk while the skeleton is up instead of after it.
+    // A failed import surfaces when the lazy component renders.
+    loadDashboard().catch(() => {});
+  }, []);
 
   const loadBalance = useCallback(async () => {
     setIsRefreshing(true);
@@ -314,6 +325,7 @@ const [activeView, setActiveView] = useState('dashboard')
       setBalanceError(error instanceof Error ? error.message : "Unable to load balance.");
     } finally {
       setIsRefreshing(false);
+      setIsLoading(false);
     }
   }, [userPublicKey, setBalance, setIsRefreshing, setBalanceError]);
 
@@ -583,20 +595,24 @@ const [activeView, setActiveView] = useState('dashboard')
           ⚠️ You are currently offline. Transactions will fail.
         </div>
       )}
-      <Suspense fallback={<ViewFallback label="Loading dashboard..." />}>
-        <Dashboard
-          userPublicKey={userPublicKey}
-          balance={balance}
-          isRefreshing={isRefreshing}
-          balanceError={balanceError}
-          onRefreshBalance={loadBalance}
-          onConnectWallet={handleConnectWallet}
-          onDisconnectWallet={handleDisconnectWallet}
-          onNavigate={handleNavigate}
-          registrationState={registrationState}
-          onRegistrationStateChange={handleRegistrationStateChange}
-        />
-      </Suspense>
+      {isLoading && userPublicKey ? (
+        <DashboardSkeleton />
+      ) : (
+        <Suspense fallback={<DashboardSkeleton />}>
+          <Dashboard
+            userPublicKey={userPublicKey}
+            balance={balance}
+            isRefreshing={isRefreshing}
+            balanceError={balanceError}
+            onRefreshBalance={loadBalance}
+            onConnectWallet={handleConnectWallet}
+            onDisconnectWallet={handleDisconnectWallet}
+            onNavigate={handleNavigate}
+            registrationState={registrationState}
+            onRegistrationStateChange={handleRegistrationStateChange}
+          />
+        </Suspense>
+      )}
       <Toaster position="bottom-right" />
       {dialogs}
     </>

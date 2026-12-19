@@ -146,6 +146,22 @@ soroban contract invoke \
   --amount 1000 >/dev/null 2>&1
 check "route_payment executed" $?
 
+echo "==> Routing a payment with a memo ..."
+# `memo` is passed as hex-encoded bytes: "INV-2026-0042".
+soroban contract invoke \
+  --id "${CONTRACT_ID}" \
+  --source "${SENDER_ADDR}" \
+  --rpc-url "${RPC_URL}" \
+  --network-passphrase "${NETWORK_PASSPHRASE}" \
+  -- \
+  route_payment \
+  --sender "${SENDER_ADDR}" \
+  --recipient "${RECIPIENT_ADDR}" \
+  --token_address "${CONTRACT_ID}" \
+  --amount 1000 \
+  --memo 494e562d323032362d30303432 >/dev/null 2>&1
+check "route_payment with memo executed" $?
+
 echo "==> Verifying routing via Horizon ..."
 # Query Horizon for the contract's recent operations to confirm the
 # payment was routed (a routed event / operation exists).
