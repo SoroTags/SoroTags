@@ -351,6 +351,7 @@ To ensure a seamless local developer installation requiring zero guesswork, plea
 - `LOG_LEVEL` - (Optional) Minimum level to record. Defaults to `info` in production and `debug` elsewhere.
 - `LOG_MAX_SIZE` - (Optional) Size at which the active log file rotates. Defaults to `20m`.
 - `LOG_MAX_FILES` - (Optional) Retention for rotated files, as a count (`30`) or an age (`14d`). Defaults to `14d`.
+- `PURGE_RETENTION_DAYS` - (Optional) Days a soft-deleted user is kept before the daily purge permanently removes it. A whole number from `1` to `36500`; the server refuses to start on any other value. Defaults to `30`.
 - `MIGRATION_POLICY` - (Optional) What to do at startup when `prisma migrate status` reports the database is out of sync (pending migrations or drift). Supported values:
   - `warn` (default) — logs a clear warning and continues booting. Safe for local development with mock databases.
   - `strict` — logs an error and calls `process.exit(1)` **before** `app.listen()` binds a port, so an orchestrator (Railway, Render, Kubernetes) sees a non-zero exit code and can restart a correctly-migrated instance. No port is bound and no HTTP requests are accepted while migrations are pending.
@@ -383,6 +384,18 @@ anything beyond the retention window is deleted, so logs cannot exhaust the disk
 human-readable copy is also printed to the console (silenced when `NODE_ENV=test`, which
 also disables file output so test runs leave no logs behind).
 
+### Default log metadata
+
+Every log record, in every environment, carries these two fields so logs from
+several services can be told apart in one platform:
+
+| Field | Value |
+| --- | --- |
+| `service` | `stellar-payment-platform` |
+| `version` | The `version` in `stellar-payment-platform/package.json` |
+
+See [docs/logging.md](docs/logging.md) for the full logging schema.
+
 ### Production log format
 
 With `NODE_ENV=production` the server writes one JSON object per line to stdout.
@@ -393,6 +406,7 @@ Other environments keep their existing output.
 | `timestamp` | always | ISO 8601 time |
 | `level` | always | `info`, `warn`, `error`, ... |
 | `service` | always | `stellar-payment-platform` |
+| `version` | always | Version from `package.json` |
 | `message` | always | Log message |
 | `traceId` | during a request | The `X-Request-ID` request header, or the correlation ID if it was not sent |
 | `error` | when an error is logged | `type`, `message` and `stack` |
@@ -668,11 +682,12 @@ instead. Both conventions are computed in SQL; a date that falls in different
 weeks under each convention (e.g. a Sunday) will appear in different periods.
 
 ### `GET /admin/audit-logs`
-Retrieves recent immutable audit trail records for mutating admin actions (`POST`, `PUT`, `DELETE`, `PATCH`).
+Retrieves immutable audit trail records for mutating admin actions (`POST`, `PUT`, `DELETE`, `PATCH`), newest first, one page at a time.
 - **Query Parameters:**
-  - `limit` (optional) – Maximum number of records to return (1-100, default 50).
+  - `page` (optional) – Page number, default 1.
+  - `limit` (optional) – Records per page, default 50, capped at 100.
 - **Headers:** `x-api-key` (required) – must match `ADMIN_API_KEY` (or pass `api_key` in query params).
-- **Returns:** JSON object with `success: true`, `count`, and `data` array of audit records containing `action`, `method`, `path`, `userId`, `ipAddress`, `userAgent`, `statusCode`, `payload` (sensitive data redacted), and `createdAt`.
+- **Returns:** JSON object with `success: true`, `count` (records on this page), `meta` (`{ total, page, limit, totalPages }`), and `data` array of audit records containing `action`, `method`, `path`, `userId`, `ipAddress`, `userAgent`, `statusCode`, `payload` (sensitive data redacted), and `createdAt`.
 - **Status Codes:**
   - `200 OK`: Audit logs retrieved successfully.
   - `401 Unauthorized`: Missing or invalid API key.

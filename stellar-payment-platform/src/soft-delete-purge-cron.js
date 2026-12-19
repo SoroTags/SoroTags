@@ -3,6 +3,10 @@
 const cron = require('node-cron');
 const { logger } = require('./logger');
 
+const DEFAULT_RETENTION_DAYS = 30;
+// 100 years. Far larger values would overflow the cutoff into an invalid date.
+const MAX_RETENTION_DAYS = 36500;
+
 /**
  * Days after soft-delete before a user row is permanently removed.
  *
@@ -10,16 +14,18 @@ const { logger } = require('./logger');
  * on regulated platforms can extend retention for compliance (e.g. 90 or 365
  * days) without code changes.
  *
- * Defaults to 30 days. Values that are not positive integers are rejected at
- * startup to prevent silent misconfiguration.
+ * Defaults to 30 days. Anything other than a whole number from 1 to
+ * {@link MAX_RETENTION_DAYS} is rejected at startup to prevent silent
+ * misconfiguration.
  */
 const _rawRetention = process.env.PURGE_RETENTION_DAYS;
 const SOFT_DELETE_RETENTION_DAYS = (() => {
-  if (_rawRetention === undefined || _rawRetention === '') return 30;
-  const parsed = parseInt(_rawRetention, 10);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
+  if (_rawRetention === undefined || _rawRetention === '') return DEFAULT_RETENTION_DAYS;
+  // Match the whole string: parseInt would accept "90abc" and "30.5".
+  const parsed = /^\d+$/.test(_rawRetention.trim()) ? Number(_rawRetention) : NaN;
+  if (!(parsed >= 1 && parsed <= MAX_RETENTION_DAYS)) {
     throw new Error(
-      `PURGE_RETENTION_DAYS must be a positive integer, got: "${_rawRetention}"`,
+      `PURGE_RETENTION_DAYS must be a positive integer from 1 to ${MAX_RETENTION_DAYS}, got: "${_rawRetention}"`,
     );
   }
   return parsed;

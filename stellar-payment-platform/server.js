@@ -1,3 +1,5 @@
+// Load .env first: modules below read their settings when they are required.
+require("dotenv").config();
 require("./src/utils/tracing");
 require("./config/envCheck");
 const express = require("express");
@@ -17,7 +19,6 @@ const { schedulePoolMonitoring } = require("./src/db-pool-monitor");
 const { correlationId } = require("./middleware/correlation");
 const { idempotencyMiddleware } = require("./middleware/idempotency");
 const Filter = require("bad-words");
-const dotenv = require("dotenv");
 const timeout = require("connect-timeout");
 const compression = require("compression");
 const { verifyMultiSignerThreshold } = require("./src/multisigner-verifier");
@@ -78,8 +79,6 @@ const {
   shouldFallbackToLocalRegistry,
 } = require("./src/utils");
 const { getCachedApprovedOrigins } = require("./src/originCache");
-
-dotenv.config();
 
 // #295 — Only report to Sentry when a DSN is configured, so local/dev/test
 // runs without SENTRY_DSN never try to reach out to Sentry.

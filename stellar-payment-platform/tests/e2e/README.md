@@ -105,9 +105,9 @@ Suites can run repeatedly without a database reset:
 
 New suites must follow the same pattern.
 
-## CI Integration Workflow
+## CI Workflow
 
-The CI integration workflow runs the e2e suites (including `full-flow.e2e.test.js`) against a freshly started dev stack. Expectations:
+The **End-to-End Flow Tests** workflow (`.github/workflows/e2e-flow-tests.yml`) runs the e2e suites (including `full-flow.e2e.test.js`) against a freshly started dev stack. Expectations:
 
 - The workflow starts the dev stack and waits for health checks to pass before running tests.
 - All required environment variables above are provided by the workflow (secrets for `E2E_WEBHOOK_SECRET`, defaults for URLs).

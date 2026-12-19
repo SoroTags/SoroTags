@@ -1,7 +1,7 @@
 'use strict';
 
 const { z } = require('zod');
-const { sanitized } = require('./common');
+const { sanitized, clampedInt, paginationFields } = require('./common');
 
 /** GET /transactions/export query. */
 const exportQuerySchema = z
@@ -91,6 +91,18 @@ const adminRoutingStatsQuerySchema = z
     },
     { error: 'startDate must be on or before endDate', path: ['startDate'] },
   );
+
+/**
+ * GET /admin/audit-logs query. Shared pagination fields, with a larger default
+ * page size: `page` (default 1) and `limit` (default 50, clamped to 1-100).
+ */
+const adminAuditLogsQuerySchema = z
+  .object({
+    ...paginationFields,
+    limit: clampedInt(50, 1, 100),
+  })
+  .loose();
+
 /** POST /auth/api-keys - generate a new API key */
 const createApiKeyBodySchema = z
   .object({
@@ -159,4 +171,4 @@ const rotateApiKeyBodySchema = z
   })
   .loose();
 
-module.exports = { exportQuerySchema, adminBlockBodySchema, adminExportQuerySchema, adminRoutingStatsQuerySchema, createApiKeyBodySchema, revokeApiKeyBodySchema, rotateApiKeyBodySchema };
+module.exports = { exportQuerySchema, adminBlockBodySchema, adminExportQuerySchema, adminRoutingStatsQuerySchema, adminAuditLogsQuerySchema, createApiKeyBodySchema, revokeApiKeyBodySchema, rotateApiKeyBodySchema };

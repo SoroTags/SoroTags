@@ -1,5 +1,6 @@
 const winston = require('winston');
 const path = require('path');
+const { version } = require('../package.json');
 
 const SENSITIVE_KEYS = [
   'password',
@@ -56,6 +57,7 @@ const redactFormat = winston.format((info) => redact(info));
 
 const logger = winston.createLogger({
   level: process.env.LOG_LEVEL || 'info',
+  defaultMeta: { service: 'stellar-payment-platform', version },
   format: winston.format.combine(
     redactFormat(),
     winston.format.timestamp(),

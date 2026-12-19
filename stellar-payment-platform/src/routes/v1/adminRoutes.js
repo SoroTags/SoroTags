@@ -10,6 +10,7 @@
  *  POST /admin/block          – flag (soft-block) an address
  *  GET  /admin/export         – stream transaction records as CSV or JSON
  *  GET  /admin/stats/routing  – fetch historical payment routing statistics
+ *  GET  /admin/audit-logs     – page through the admin audit trail
  */
 const express = require('express');
 const registerAdminExport = require('./adminExport');
@@ -28,6 +29,7 @@ const { auditLogMiddleware } = require('../../middleware/auditLog');
 const { idempotencyMiddleware } = require('../../../middleware/idempotency');
 const { ACTIVITY_ACTIONS, recordActivity, logMany } = require('../../services/activityService');
 const { PRIMARY_USERNAME_ORDER, maskIp } = require('../../utils');
+const { paginatedResponse } = require('../../pagination');
 
 
 module.exports = (redisClient) => {
@@ -180,10 +182,11 @@ router.post('/admin/block', adminAuth, asyncHandler(async (req, res, next) => {
   // ── GET /admin/audit-logs ────────────────────────────────────────────────
 
   /**
-   * Retrieves recent admin audit logs.
+   * Retrieves admin audit logs, newest first, one page at a time.
    *
    * Query parameters:
-   *  - limit (optional) integer between 1 and 100, default 50
+   *  - page  (optional) 1-based page number, default 1
+   *  - limit (optional) rows per page, default 50, clamped to 1-100
    */
   
 /**
@@ -193,6 +196,21 @@ router.post('/admin/block', adminAuth, asyncHandler(async (req, res, next) => {
  *     tags:
  *       - v1
  *     description: GET /admin/audit-logs
+ *     parameters:
+ *       - in: query
+ *         name: page
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *           default: 1
+ *       - in: query
+ *         name: limit
+ *         description: Rows per page. Larger values are clamped to 100.
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *           maximum: 100
+ *           default: 50
  *     responses:
  *       200:
  *         description: Success
@@ -203,16 +221,28 @@ router.get(
     validateSchema({ query: adminAuditLogsQuerySchema }),
     asyncHandler(async (req, res) => {
       const { prisma } = getPrisma();
-      const limit = req.query.limit;
-      const logs = await prisma.auditLog.findMany({
-        take: limit,
-        orderBy: { createdAt: 'desc' },
-      });
+      const { page, limit } = req.query;
+      const [total, logs] = await Promise.all([
+        prisma.auditLog.count(),
+        prisma.auditLog.findMany({
+          skip: (page - 1) * limit,
+          take: limit,
+          // `id` breaks ties so rows sharing a timestamp keep a stable order
+          // across pages.
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        }),
+      ]);
+      const { data, meta } = paginatedResponse(
+        logs.map((log) => ({ ...log, ipAddress: maskIp(log.ipAddress) })),
+        total,
+        { page, limit },
+      );
 
       return res.status(200).json({
         success: true,
-        count: logs.length,
-        data: logs.map((log) => ({ ...log, ipAddress: maskIp(log.ipAddress) })),
+        count: data.length,
+        data,
+        meta,
       });
     }),
   );

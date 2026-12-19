@@ -16,6 +16,7 @@ jest.mock('../src/soft-delete-purge-cron', () => ({ scheduleSoftDeletePurgeJob: 
 
 const mockAuditLogCreate = jest.fn().mockResolvedValue({});
 const mockAuditLogFindMany = jest.fn().mockResolvedValue([]);
+const mockAuditLogCount = jest.fn().mockResolvedValue(0);
 const mockUserUpdateMany = jest.fn();
 const mockUserFindMany = jest.fn();
 
@@ -35,7 +36,7 @@ jest.mock('../prismaClient', () => ({
     auditLog: {
       create: mockAuditLogCreate,
       findMany: mockAuditLogFindMany,
-      count: jest.fn(),
+      count: mockAuditLogCount,
     },
     paymentIntent: {
       create: jest.fn(),
@@ -434,6 +435,7 @@ describe('Admin Audit Logging System', () => {
         },
       ];
       mockAuditLogFindMany.mockResolvedValueOnce(mockLogs);
+      mockAuditLogCount.mockResolvedValueOnce(1);
 
       const res = await request(app)
         .get('/api/v1/admin/audit-logs?limit=10')
@@ -444,10 +446,12 @@ describe('Admin Audit Logging System', () => {
         success: true,
         count: 1,
         data: expect.any(Array),
+        meta: { total: 1, page: 1, limit: 10, totalPages: 1 },
       });
       expect(mockAuditLogFindMany).toHaveBeenCalledWith({
+        skip: 0,
         take: 10,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       });
     });
 
@@ -484,8 +488,9 @@ describe('Admin Audit Logging System', () => {
       expect(res.status).toBe(200);
       // Confirm the DB was called with take capped at 100, not 10000.
       expect(mockAuditLogFindMany).toHaveBeenCalledWith({
+        skip: 0,
         take: 100,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       });
     });
 
@@ -498,9 +503,46 @@ describe('Admin Audit Logging System', () => {
 
       expect(res.status).toBe(200);
       expect(mockAuditLogFindMany).toHaveBeenCalledWith({
+        skip: 0,
         take: 50,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       });
+    });
+
+    it('pages through a 25-record dataset with limit=10', async () => {
+      const records = Array.from({ length: 25 }, (_, i) => ({ id: `log-${i + 1}`, ipAddress: null }));
+      const seen = [];
+
+      for (const [page, size] of [[1, 10], [2, 10], [3, 5]]) {
+        mockAuditLogCount.mockResolvedValueOnce(records.length);
+        mockAuditLogFindMany.mockImplementationOnce(async ({ skip, take }) =>
+          records.slice(skip, skip + take));
+
+        const res = await request(app)
+          .get(`/api/v1/admin/audit-logs?page=${page}&limit=10`)
+          .set('x-api-key', 'test-admin-key');
+
+        expect(res.status).toBe(200);
+        expect(res.body.count).toBe(size);
+        expect(res.body.meta).toEqual({ total: 25, page, limit: 10, totalPages: 3 });
+        expect(mockAuditLogFindMany).toHaveBeenLastCalledWith(
+          expect.objectContaining({ skip: (page - 1) * 10, take: 10 }),
+        );
+        seen.push(...res.body.data.map(({ id }) => id));
+      }
+
+      expect(seen).toEqual(records.map(({ id }) => id));
+    });
+
+    it('reports the clamped limit in meta for ?limit=200', async () => {
+      mockAuditLogCount.mockResolvedValueOnce(250);
+
+      const res = await request(app)
+        .get('/api/v1/admin/audit-logs?limit=200')
+        .set('x-api-key', 'test-admin-key');
+
+      expect(res.status).toBe(200);
+      expect(res.body.meta).toEqual({ total: 250, page: 1, limit: 100, totalPages: 3 });
     });
   });
 });

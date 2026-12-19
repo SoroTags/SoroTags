@@ -94,6 +94,56 @@ describe('soft-delete-purge-cron', () => {
     });
   });
 
+  describe('PURGE_RETENTION_DAYS', () => {
+    const originalRetention = process.env.PURGE_RETENTION_DAYS;
+
+    const loadWithRetention = (value) => {
+      if (value === undefined) delete process.env.PURGE_RETENTION_DAYS;
+      else process.env.PURGE_RETENTION_DAYS = value;
+
+      let loaded;
+      jest.isolateModules(() => {
+        loaded = require('../src/soft-delete-purge-cron');
+      });
+      return loaded;
+    };
+
+    afterEach(() => {
+      if (originalRetention === undefined) delete process.env.PURGE_RETENTION_DAYS;
+      else process.env.PURGE_RETENTION_DAYS = originalRetention;
+    });
+
+    it('purges with the configured retention period', async () => {
+      const purgeCron = loadWithRetention('90');
+      const prisma = {
+        user: {
+          findMany: jest.fn().mockResolvedValue([{ username: 'alice' }]),
+          deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+        },
+        activityLog: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
+        $transaction: jest.fn((operations) => Promise.all(operations)),
+      };
+
+      await expect(purgeCron.runSoftDeletePurge(prisma)).resolves.toBe(1);
+
+      expect(purgeCron.SOFT_DELETE_RETENTION_DAYS).toBe(90);
+      const expectedCutoff = new Date();
+      expectedCutoff.setDate(expectedCutoff.getDate() - 90);
+      for (const query of [prisma.user.findMany, prisma.user.deleteMany]) {
+        const cutoff = query.mock.calls[0][0].where.deletedAt.lt;
+        expect(Math.abs(cutoff.getTime() - expectedCutoff.getTime())).toBeLessThan(2000);
+      }
+    });
+
+    it.each([undefined, ''])('defaults to 30 days when set to %p', (value) => {
+      expect(loadWithRetention(value).SOFT_DELETE_RETENTION_DAYS).toBe(30);
+    });
+
+    it.each(['0', '-5', '30.5', '90abc', 'abc', '36501'])('refuses to load with %p', (value) => {
+      expect(() => loadWithRetention(value)).toThrow(/PURGE_RETENTION_DAYS must be a positive integer/);
+    });
+  });
+
   describe('scheduleSoftDeletePurgeJob', () => {
     it('registers a daily midnight cron job', () => {
       const prisma = {

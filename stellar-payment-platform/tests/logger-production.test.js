@@ -7,6 +7,7 @@
 
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { version } = require('../package.json');
 
 const ROOT = path.join(__dirname, '..');
 
@@ -42,6 +43,7 @@ describe('logger in production', () => {
     for (const record of records) {
       expect(new Date(record.timestamp).toISOString()).toBe(record.timestamp);
       expect(record.service).toBe('stellar-payment-platform');
+      expect(record.version).toBe(version);
       expect(typeof record.message).toBe('string');
     }
     expect(records[0]).toMatchObject({ level: 'info', message: 'plain message' });

@@ -4,17 +4,41 @@ on:
   pull_request:
     paths:
       - 'payment_router/src/**'
-      - 'tests/e2e/**'
-      - '.github/workflows/integration-tests.yml'
+
+permissions:
+  contents: read
 
 jobs:
   integration-tests:
     name: Soroban Integration Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ./payment_router
+
+      # Same pinned release as soroban.yml. run.sh calls the CLI by its old
+      # name, `soroban`, so link that to the stellar binary.
+      - name: Install Stellar CLI (pinned)
+        run: |
+          curl -sfL -o /tmp/stellar-cli.tar.gz \
+            "https://github.com/stellar/stellar-cli/releases/download/v27.1.0/stellar-cli-27.1.0-x86_64-unknown-linux-gnu.tar.gz"
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf /tmp/stellar-cli.tar.gz -C "$HOME/.local/bin" stellar
+          ln -sf "$HOME/.local/bin/stellar" "$HOME/.local/bin/soroban"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/soroban" --version
 
       - name: Start local Stellar network
         run: docker compose --profile integration up -d
@@ -22,9 +46,9 @@ jobs:
       - name: Wait for Stellar network to be ready
         run: |
           for i in $(seq 1 60); do
-            if curl -sf http://localhost:8000/soroban/rpc -X POST \
+            if curl -sf http://localhost:8000/rpc -X POST \
               -H 'Content-Type: application/json' \
-              -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' > /dev/null; then
+              -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' | grep -q '"healthy"'; then
               echo "Stellar network is ready"
               exit 0
             fi
@@ -34,74 +58,18 @@ jobs:
           echo "Timed out waiting for Stellar network" >&2
           exit 1
 
+      # run.sh exits non-zero when any check fails, which fails this job.
       - name: Run integration tests
-        run: |
-          chmod +x tests/integration/run.sh
-          tests/integration/run.sh
+        env:
+          # Public root account of every "Standalone Network ; February 2017"
+          # network: its seed is the SHA-256 of that passphrase. Not a secret.
+          FUNDED_SECRET: SC5O7VZUXDJ6JBDSZ74DSERXL7W3Y5LTOAMRF7RQRL3TAGAPS7LUVG3L
+        run: bash tests/integration/run.sh
+
+      - name: Dump Stellar network logs on failure
+        if: failure()
+        run: docker compose --profile integration logs
 
       - name: Stop local Stellar network
         if: always()
         run: docker compose --profile integration down -v
-
-  # Test isolation: each e2e suite prefixes its usernames with a random
-  # `e2etest...` value and deletes the records carrying that prefix in afterAll,
-  # which Jest runs even when beforeAll or a test fails. Runs therefore do not
-  # need a database reset between them. Live suites delete through E2E_DB_URL.
-  # See stellar-payment-platform/tests/e2e/README.md.
-  e2e-tests:
-    name: End-to-End Flow Tests
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Start local dev stack
-        run: docker compose --profile dev up -d --build
-
-      - name: Wait for dev stack to be ready
-        run: |
-          for i in $(seq 1 60); do
-            if curl -sf http://localhost:3000/health > /dev/null; then
-              echo "Dev stack is ready"
-              exit 0
-            fi
-            echo "Waiting for dev stack... ($i/60)"
-            sleep 5
-          done
-          echo "Timed out waiting for dev stack" >&2
-          docker compose --profile dev logs
-          exit 1
-
-      - name: Run full-flow e2e suite
-        env:
-          E2E_BASE_URL: http://localhost:3000
-          E2E_FEDERATION_URL: http://localhost:3000/federation
-          E2E_WEBHOOK_SECRET: ${{ secrets.E2E_WEBHOOK_SECRET }}
-          E2E_DB_URL: postgresql://postgres:postgres@localhost:5432/stellar_tags?schema=public
-        run: npx jest tests/e2e/full-flow.e2e.test.js --runInBand --forceExit
-
-      - name: Run remaining e2e suites
-        env:
-          E2E_BASE_URL: http://localhost:3000
-          E2E_FEDERATION_URL: http://localhost:3000/federation
-          E2E_WEBHOOK_SECRET: ${{ secrets.E2E_WEBHOOK_SECRET }}
-          E2E_DB_URL: postgresql://postgres:postgres@localhost:5432/stellar_tags?schema=public
-        run: npx jest tests/e2e --runInBand --forceExit
-
-      - name: Dump dev stack logs on failure
-        if: failure()
-        run: docker compose --profile dev logs
-
-      - name: Stop local dev stack
-        if: always()
-        run: docker compose --profile dev down -v
