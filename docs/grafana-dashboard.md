@@ -73,6 +73,17 @@ The dashboard uid is `stellar-tags-db-pool` and can be accessed directly at
 | Memory Usage | `stellar_tags_process_resident_memory_bytes`, `stellar_tags_nodejs_heap_size_used_bytes` | Resident memory and V8 heap usage. |
 | CPU Usage | `stellar_tags_process_cpu_user_seconds_total`, `stellar_tags_process_cpu_system_seconds_total` | User and system CPU time as a rate. |
 
+### Webhook Deliveries
+
+Delivery metrics come from the Horizon listener, so set `METRICS_PORT` for it and
+add it as a Prometheus scrape target.
+
+| Panel | Metric | Description |
+| --- | --- | --- |
+| Webhook Deliveries by Outcome | `webhook_deliveries_total` | Deliveries per second grouped by `status` (`success` / `failure`). |
+| Webhook Delivery Duration (p50 / p95) | `webhook_delivery_duration_seconds` | Histogram quantiles per delivery attempt. |
+| Webhook DLQ Size | `webhook_dlq_size` | Dead-lettered webhooks awaiting replay. Red at 1 or more. |
+
 ## Template Variables
 
 | Variable | Description |

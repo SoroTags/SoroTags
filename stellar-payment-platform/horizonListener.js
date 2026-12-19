@@ -13,6 +13,7 @@
 const { createClient } = require('redis');
 const { prisma } = require('./prismaClient');
 const { logger } = require('./src/logger');
+const { setMetricsSources, startMetricsServer } = require('./src/metrics');
 const { poolGet, poolRun } = require('./src/db');
 const {
   dispatchPaymentWebhooks,
@@ -134,6 +135,8 @@ const reconnectTimers = new Map();
 const reconnectAttempts = new Map();
 // Set once shutdown begins so no new reconnects are scheduled.
 let shuttingDown = false;
+// Serves /metrics for this process when METRICS_PORT is set.
+let metricsServer = null;
 
 // ---------------------------------------------------------------------------
 // Formatting Helpers
@@ -357,6 +360,7 @@ const shutdown = async () => {
     logger.info(`  Closed stream for ${address}`);
   }
   activeStreams.clear();
+  if (metricsServer) metricsServer.close();
   await closeWebhookQueue();
   if (redisClient) {
     try {
@@ -398,6 +402,12 @@ const main = async () => {
 
   // Initial sync
   await syncWatchedAccounts();
+
+  // Webhooks are delivered in this process, so it has to expose its own metrics.
+  if (process.env.METRICS_PORT) {
+    setMetricsSources({ prisma, redisClient });
+    metricsServer = startMetricsServer(process.env.METRICS_PORT);
+  }
 
   // Start the durable Redis-backed webhook delivery worker.
   startWebhookWorker({ prisma, poolRunFn: poolRun });
