@@ -18,8 +18,9 @@
  *   E2E_WEBHOOK_URL     URL the payment service delivers webhooks to
  *                       (default: http://localhost:3000/api/v1/webhooks/payment)
  *   E2E_WEBHOOK_SECRET  Shared secret used to sign/verify webhook payloads
- *   E2E_DB_URL          Postgres connection string used by purgeTestRecords
+ *   E2E_DB_URL          Postgres connection string used by purgeDatabaseRecords
  *                       to clean up records created by this suite
+ *                       (default: DATABASE_URL)
  *
  * Prerequisites:
  *   - The dev stack (API, Postgres, payment service) must be running.
@@ -37,7 +38,8 @@
 
 const {
   e2ePrefix,
-  purgeTestRecords,
+  purgeDatabaseRecords,
+  requireDatabaseUrl,
   apiRequest,
   waitFor,
 } = require('./e2eHelpers');
@@ -49,7 +51,7 @@ const WEBHOOK_URL =
 const WEBHOOK_SECRET = process.env.E2E_WEBHOOK_SECRET || '';
 
 // Unique prefix so records created by this run can be purged afterwards.
-const RUN_PREFIX = e2ePrefix('full-flow');
+const RUN_PREFIX = e2ePrefix();
 
 // Shared state threaded through the sequential steps.
 const state = {
@@ -83,12 +85,15 @@ describe('Full flow: register -> federation -> payment -> webhook', () => {
   jest.setTimeout(60000);
 
   beforeAll(() => {
+    // Fail before creating anything if the records could not be cleaned up.
+    requireDatabaseUrl();
     state.publicKey = buildTestPublicKey(state.username);
   });
 
   afterAll(async () => {
-    // Purge every record created under this run's prefix.
-    await purgeTestRecords(RUN_PREFIX);
+    // Purge every record created under this run's prefix. Jest runs this even
+    // if beforeAll or a test fails.
+    await purgeDatabaseRecords(RUN_PREFIX);
   });
 
   // --------------------------------------------------------------------------

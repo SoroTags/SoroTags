@@ -6,7 +6,9 @@ database connection pool and system resources.
 ## Prerequisites
 
 1. A running [Prometheus](https://prometheus.io/) instance scraping the
-   `/metrics` endpoint of the Stellar Tags server.
+   `/metrics` endpoint of the Stellar Tags server. Unless Prometheus runs on the
+   same host, set `METRICS_TOKEN` on the server and use it as the scrape job's
+   bearer token (see `GET /metrics` in the [README](../README.md#get-metrics)).
 2. Grafana with the Prometheus datasource configured.
 
 ## Importing the Dashboard

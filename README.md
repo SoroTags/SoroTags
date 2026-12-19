@@ -343,6 +343,8 @@ To ensure a seamless local developer installation requiring zero guesswork, plea
 - `DB_POOL_TIMEOUT` - (Optional) Seconds a query waits for a free pooled connection before failing, applied as `pool_timeout` on `DATABASE_URL`. Defaults to `30`.
 - `PORT` - (Optional) The port for the Node.js server to listen on. Defaults to `5000`.
 - `HORIZON_NETWORK` - (Optional) Stellar network for the payment listener: `testnet` (default) or `public`.
+- `MULTISIGNER_HORIZON_TIMEOUT_MS` - (Optional) Milliseconds the multi-signer verifier waits for Horizon before failing with `UPSTREAM_ERROR`. Defaults to `5000`.
+- `METRICS_TOKEN` - (Optional) Bearer token required on `GET /metrics`. When unset, the endpoint only answers requests from `127.0.0.1` (see [`GET /metrics`](#get-metrics)).
 - `STELLAR_TAG_DOMAIN` - (Optional) Extra origin to add to the CORS allow-list.
 - `LOG_DIR` - (Optional) Directory for the rotating log files. Defaults to `stellar-payment-platform/logs`.
 - `LOG_LEVEL` - (Optional) Minimum level to record. Defaults to `info` in production and `debug` elsewhere.
@@ -669,8 +671,30 @@ and application logs are unchanged.
 
 Prometheus scrape endpoint, served in the Prometheus text format. Exempt from the
 rate limiter so a scraper on a fixed interval is never throttled.
+- **Headers:** `Authorization: Bearer <METRICS_TOKEN>` (required when `METRICS_TOKEN` is set).
 - **Returns:** all metrics below, prefixed `stellar_tags_`.
-- **Status Codes:** `200 OK`.
+- **Status Codes:**
+  - `200 OK`: Metrics returned.
+  - `401 Unauthorized`: `METRICS_TOKEN` is set and the bearer token is missing or wrong.
+  - `403 Forbidden`: `METRICS_TOKEN` is unset and the request did not come from `127.0.0.1`.
+
+**Security model:** metrics reveal traffic patterns and connection usage, so the
+endpoint is never open to the network by default. Set `METRICS_TOKEN` for any
+deployment scraped from another host, and give Prometheus the same token:
+
+```yaml
+scrape_configs:
+  - job_name: stellar-tags
+    authorization:
+      type: Bearer
+      credentials: <METRICS_TOKEN>
+    static_configs:
+      - targets: ["api.example.com"]
+```
+
+Without a token, the check uses the address of the TCP connection and ignores
+`X-Forwarded-For`, which a client can forge. A reverse proxy on the same host
+also connects from `127.0.0.1`, so set `METRICS_TOKEN` in that setup.
 
 | Metric | Type | Description |
 | --- | --- | --- |

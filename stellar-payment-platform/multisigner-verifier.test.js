@@ -27,7 +27,7 @@ const {
   isSingleSignerAccount,
   verifyMasterSignature,
   withTimeout,
-  HORIZON_FETCH_TIMEOUT_MS,
+  MULTISIGNER_HORIZON_TIMEOUT_MS,
 } = require('./src/multisigner-verifier');
 
 describe('Multi-Signer Verification Module', () => {
@@ -108,11 +108,81 @@ describe('Multi-Signer Verification Module', () => {
       );
 
       // Advance time past the configured timeout
-      jest.advanceTimersByTime(HORIZON_FETCH_TIMEOUT_MS + 1);
+      jest.advanceTimersByTime(MULTISIGNER_HORIZON_TIMEOUT_MS + 1);
 
       await expect(fetchPromise).rejects.toThrow(/timed out after \d+ms/);
 
       jest.useRealTimers();
+    });
+  });
+
+  describe('Horizon timeout', () => {
+    const ACCOUNT_ID = 'GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z';
+    const originalTimeout = process.env.MULTISIGNER_HORIZON_TIMEOUT_MS;
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+      if (originalTimeout === undefined) {
+        delete process.env.MULTISIGNER_HORIZON_TIMEOUT_MS;
+      } else {
+        process.env.MULTISIGNER_HORIZON_TIMEOUT_MS = originalTimeout;
+      }
+    });
+
+    const loadVerifier = (timeoutMs) => {
+      if (timeoutMs === undefined) {
+        delete process.env.MULTISIGNER_HORIZON_TIMEOUT_MS;
+      } else {
+        process.env.MULTISIGNER_HORIZON_TIMEOUT_MS = timeoutMs;
+      }
+      let verifier;
+      jest.isolateModules(() => {
+        // loadAccount never resolves: a hung Horizon connection.
+        require('./src/services/stellarService').loadAccount.mockReturnValue(new Promise(() => {}));
+        verifier = require('./src/multisigner-verifier');
+      });
+      return verifier;
+    };
+
+    it.each([
+      ['defaults to 5 seconds', undefined, 5000],
+      ['is configured by MULTISIGNER_HORIZON_TIMEOUT_MS', '250', 250],
+    ])('%s and fails verification with UPSTREAM_ERROR', async (_name, envValue, expectedMs) => {
+      const onSettled = jest.fn();
+      const verification = loadVerifier(envValue)
+        .verifyMultiSignerThreshold(ACCOUNT_ID, [ACCOUNT_ID])
+        .catch((error) => {
+          onSettled();
+          return error;
+        });
+
+      await jest.advanceTimersByTimeAsync(expectedMs - 1);
+      expect(onSettled).not.toHaveBeenCalled();
+
+      await jest.advanceTimersByTimeAsync(1);
+      const error = await verification;
+      expect(error.code).toBe('UPSTREAM_ERROR');
+      expect(error.statusCode).toBe(502);
+      expect(error.message).toContain(`timed out after ${expectedMs}ms`);
+    });
+
+    it('still verifies when Horizon responds before the timeout', async () => {
+      loadAccount.mockResolvedValue({
+        id: ACCOUNT_ID,
+        signers: [{ key: ACCOUNT_ID, weight: 1 }],
+        thresholds: { low_threshold: 1, med_threshold: 1, high_threshold: 1 },
+        sequence: '1',
+        balances: [],
+      });
+
+      const result = await verifyMultiSignerThreshold(ACCOUNT_ID, [ACCOUNT_ID]);
+
+      expect(result.success).toBe(true);
+      expect(jest.getTimerCount()).toBe(0);
     });
   });
 

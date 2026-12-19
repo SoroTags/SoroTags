@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { useDebounce } from './useDebounce'
 
 /**
@@ -6,16 +7,17 @@ import { useDebounce } from './useDebounce'
  * 
  * Debounces the `latency` and `status` props so rapid API-call bursts do
  * not cause layout thrashing.  Updates are coalesced and only applied after
- * the value has been stable for DEBOUNCE_MS milliseconds.
+ * the value has been stable for `debounceMs` milliseconds.
  *
  * @param {number|null} latency - Latency in milliseconds
  * @param {'idle'|'checking'|'healthy'|'unhealthy'} status - Status: idle, checking, healthy, unhealthy
- * @param {number} [debounceMs=150] - Debounce window in milliseconds
+ * @param {number} [debounceMs=300] - Debounce window in milliseconds
  * @returns {import('react').ReactElement}
  */
-export const LatencyGauge = ({ latency, status, debounceMs = 150 }) => {
-  const debouncedLatency = useDebounce(latency, debounceMs)
-  const debouncedStatus = useDebounce(status, debounceMs)
+export const LatencyGauge = ({ latency, status, debounceMs = 300 }) => {
+  // Debounced as one value so a change to both costs a single rerender.
+  const reading = useMemo(() => ({ latency, status }), [latency, status])
+  const { latency: debouncedLatency, status: debouncedStatus } = useDebounce(reading, debounceMs)
 
   // Determine color based on latency value and status
   const getColorClass = () => {

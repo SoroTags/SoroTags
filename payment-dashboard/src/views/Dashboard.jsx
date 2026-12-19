@@ -413,7 +413,7 @@ function Dashboard({
       />
       <header className="dashboard-header">
         <NetworkBadge />
-        <LatencyGauge tracker={latencyTracker} />
+        <LatencyGauge latency={latencyTracker.latency} status={latencyTracker.status} />
         <div className="wallet-menu" ref={menuRef}>
           <button
             type="button"

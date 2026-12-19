@@ -7,17 +7,25 @@
  */
 
 const { loadAccount, HORIZON_BASE } = require('./services/stellarService');
+const { ApiError } = require('./errors');
 
 // Timeout for individual Horizon account-fetch calls (ms).
 // Falls back to the circuit-breaker timeout when not set, but an explicit cap
 // here ensures a hanging Horizon request is cancelled well before it can
 // exhaust the Node.js event loop under concurrent load.
-const HORIZON_FETCH_TIMEOUT_MS =
-  parseInt(process.env.HORIZON_FETCH_TIMEOUT_MS, 10) || 5000;
+// HORIZON_FETCH_TIMEOUT_MS is the variable's former name, still honoured so
+// existing deployments keep their configured value.
+const MULTISIGNER_HORIZON_TIMEOUT_MS =
+  parseInt(process.env.MULTISIGNER_HORIZON_TIMEOUT_MS, 10) ||
+  parseInt(process.env.HORIZON_FETCH_TIMEOUT_MS, 10) ||
+  5000;
 
 /**
- * Races a promise against a timeout, rejecting with a descriptive error when
- * the deadline is reached before the promise settles.
+ * Races a promise against a timeout, rejecting with an UPSTREAM_ERROR when the
+ * deadline is reached before the promise settles.
+ *
+ * The Horizon SDK's loadAccount does not take an AbortSignal, so aborting
+ * releases the caller rather than closing the underlying socket.
  *
  * @param {Promise<*>} promise - The promise to race.
  * @param {number} ms - Timeout in milliseconds.
@@ -25,14 +33,16 @@ const HORIZON_FETCH_TIMEOUT_MS =
  * @returns {Promise<*>}
  */
 function withTimeout(promise, ms, label) {
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`${label} timed out after ${ms}ms`)),
-      ms,
-    );
+  const controller = new AbortController();
+  const { signal } = controller;
+  const timer = setTimeout(
+    () => controller.abort(new ApiError('UPSTREAM_ERROR', `${label} timed out after ${ms}ms`)),
+    ms,
+  );
+  const aborted = new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
   });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  return Promise.race([promise, aborted]).finally(() => clearTimeout(timer));
 }
 
 /**
@@ -40,20 +50,21 @@ function withTimeout(promise, ms, label) {
  * Uses the circuit-breaker–protected `loadAccount` helper so a Horizon outage
  * fast-fails instead of hanging until the TCP timeout.
  *
- * An explicit per-call timeout (HORIZON_FETCH_TIMEOUT_MS, default 5 000 ms)
+ * An explicit per-call timeout (MULTISIGNER_HORIZON_TIMEOUT_MS, default 5 000 ms)
  * is applied on top of the circuit-breaker timeout so a single slow Horizon
  * response cannot block the event loop indefinitely.
  *
  * @param {string} accountId - The Stellar account public key
  * @param {string} horizonUrl - Optional custom Horizon URL (unused; kept for API compat)
  * @returns {Promise<Object>} Account object with signers array and thresholds
- * @throws {Error} If account not found, network error, or fetch times out
+ * @throws {Error} If account not found or network error
+ * @throws {ApiError} UPSTREAM_ERROR if the fetch times out
  */
 async function fetchAccountSigners(accountId, _horizonUrl) {
   try {
     const account = await withTimeout(
       loadAccount(accountId),
-      HORIZON_FETCH_TIMEOUT_MS,
+      MULTISIGNER_HORIZON_TIMEOUT_MS,
       `Horizon loadAccount(${accountId})`,
     );
 
@@ -69,6 +80,9 @@ async function fetchAccountSigners(accountId, _horizonUrl) {
       balances: account.balances,
     };
   } catch (error) {
+    if (error instanceof ApiError) {
+      throw error;
+    }
     if (error.response?.status === 404) {
       throw new Error(`Account not found on Horizon: ${accountId}`, { cause: error });
     }
@@ -271,5 +285,5 @@ module.exports = {
   verifyMasterSignature,
   // Exported for testing
   withTimeout,
-  HORIZON_FETCH_TIMEOUT_MS,
+  MULTISIGNER_HORIZON_TIMEOUT_MS,
 };

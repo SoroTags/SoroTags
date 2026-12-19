@@ -325,6 +325,11 @@ router.post(
         return next(error);
       }
 
+      // A Horizon timeout keeps its own code and 502 status
+      if (error.code === "UPSTREAM_ERROR") {
+        return next(error);
+      }
+
       logger.error("Registration error:", error.message);
       const registrationError = new Error(
         `Registration verification failed: ${error.message}`,
@@ -375,6 +380,9 @@ router.post("/users/:username/transfer", async (req, res, next) => {
       new_address: updatedUser.address,
     });
   } catch (error) {
+    if (error.code === "UPSTREAM_ERROR") {
+      return next(error);
+    }
     const status = error.statusCode || 500;
     return res
       .status(status)
@@ -515,6 +523,9 @@ router.get(
       signers = await fetchAccountSigners(owner.address);
     } catch (error) {
       logger.error("Failed to fetch account signers:", error.message);
+      if (error.code === "UPSTREAM_ERROR") {
+        return next(error);
+      }
       return next(
         new ApiError(
           "UNAUTHORIZED",

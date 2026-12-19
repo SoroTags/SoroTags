@@ -37,29 +37,71 @@ global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200 });
 process.env.NODE_ENV = 'test';
 const { app } = require('../server');
 
-describe('Prometheus Metrics Endpoint', () => {
-  describe('GET /metrics — authentication', () => {
-    const VALID_TOKEN = 'test-metrics-secret';
+const VALID_TOKEN = 'test-metrics-secret';
 
-    afterEach(() => {
+const scrapeMetrics = () =>
+  request(app).get('/metrics').set('Authorization', `Bearer ${VALID_TOKEN}`);
+
+// Serves the app as if the TCP connection came from `remoteAddress`.
+const appSeenFrom = (remoteAddress) => (req, res) => {
+  Object.defineProperty(req.socket, 'remoteAddress', { value: remoteAddress, configurable: true });
+  app(req, res);
+};
+
+describe('Prometheus Metrics Endpoint', () => {
+  const originalToken = process.env.METRICS_TOKEN;
+
+  beforeEach(() => {
+    process.env.METRICS_TOKEN = VALID_TOKEN;
+  });
+
+  afterAll(() => {
+    if (originalToken === undefined) {
       delete process.env.METRICS_TOKEN;
+    } else {
+      process.env.METRICS_TOKEN = originalToken;
+    }
+  });
+
+  describe('GET /metrics — authentication', () => {
+    test.each(['127.0.0.1', '::ffff:127.0.0.1'])(
+      'should return 200 to %s when METRICS_TOKEN is not set',
+      async (address) => {
+        delete process.env.METRICS_TOKEN;
+        const response = await request(appSeenFrom(address)).get('/metrics');
+        expect(response.status).toBe(200);
+      },
+    );
+
+    test('should return 403 to other addresses when METRICS_TOKEN is not set', async () => {
+      delete process.env.METRICS_TOKEN;
+      const response = await request(appSeenFrom('203.0.113.7')).get('/metrics');
+      expect(response.status).toBe(403);
+      expect(response.body.error).toMatch(/forbidden/i);
     });
 
-    test('should return 200 when METRICS_TOKEN is not set (open access)', async () => {
+    test('should not trust X-Forwarded-For when METRICS_TOKEN is not set', async () => {
       delete process.env.METRICS_TOKEN;
-      const response = await request(app).get('/metrics');
+      const response = await request(appSeenFrom('203.0.113.7'))
+        .get('/metrics')
+        .set('X-Forwarded-For', '127.0.0.1');
+      expect(response.status).toBe(403);
+    });
+
+    test('should return 200 to other addresses with a correct Bearer token', async () => {
+      const response = await request(appSeenFrom('203.0.113.7'))
+        .get('/metrics')
+        .set('Authorization', `Bearer ${VALID_TOKEN}`);
       expect(response.status).toBe(200);
     });
 
     test('should return 401 when METRICS_TOKEN is set and no token is provided', async () => {
-      process.env.METRICS_TOKEN = VALID_TOKEN;
       const response = await request(app).get('/metrics');
       expect(response.status).toBe(401);
       expect(response.body.error).toMatch(/unauthorized/i);
     });
 
     test('should return 401 when an incorrect Bearer token is provided', async () => {
-      process.env.METRICS_TOKEN = VALID_TOKEN;
       const response = await request(app)
         .get('/metrics')
         .set('Authorization', 'Bearer wrong-token');
@@ -67,39 +109,31 @@ describe('Prometheus Metrics Endpoint', () => {
     });
 
     test('should return 200 when a correct Bearer token is provided', async () => {
-      process.env.METRICS_TOKEN = VALID_TOKEN;
       const response = await request(app)
         .get('/metrics')
         .set('Authorization', `Bearer ${VALID_TOKEN}`);
       expect(response.status).toBe(200);
     });
 
-    test('should return 200 when a correct ?token query param is provided', async () => {
-      process.env.METRICS_TOKEN = VALID_TOKEN;
+    test('should not accept the token as a query parameter', async () => {
       const response = await request(app).get(`/metrics?token=${VALID_TOKEN}`);
-      expect(response.status).toBe(200);
-    });
-
-    test('should return 401 when a wrong ?token query param is provided', async () => {
-      process.env.METRICS_TOKEN = VALID_TOKEN;
-      const response = await request(app).get('/metrics?token=bad-token');
       expect(response.status).toBe(401);
     });
   });
 
   describe('GET /metrics', () => {
     test('should return 200 status code', async () => {
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       expect(response.status).toBe(200);
     });
 
     test('should return text/plain content type', async () => {
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       expect(response.type).toContain('text/plain');
     });
 
     test('should return valid Prometheus format with metrics', async () => {
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       expect(response.status).toBe(200);
       expect(response.text).toBeTruthy();
       // Check for common Prometheus metric format (lines starting with # or containing key=value labels)
@@ -107,14 +141,14 @@ describe('Prometheus Metrics Endpoint', () => {
     });
 
     test('should contain default Node.js metrics', async () => {
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       const metricsText = response.text;
       // Check for default Node.js metrics with our prefix
       expect(metricsText).toMatch(/stellar_tags_nodejs_|stellar_tags_process_/);
     });
 
     test('should contain Redis and database connection gauges', async () => {
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       const metricsText = response.text;
 
       expect(metricsText).toContain('stellar_tags_redis_connections_active');
@@ -128,7 +162,7 @@ describe('Prometheus Metrics Endpoint', () => {
       // Make a request to create a metric
       await request(app).get('/health');
       
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       const metricsText = response.text;
       expect(metricsText).toContain('stellar_tags_http_requests_total');
     });
@@ -137,7 +171,7 @@ describe('Prometheus Metrics Endpoint', () => {
       // Make a request to create a metric
       await request(app).get('/health');
       
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       const metricsText = response.text;
       expect(metricsText).toContain('stellar_tags_http_request_duration_seconds');
     });
@@ -148,7 +182,7 @@ describe('Prometheus Metrics Endpoint', () => {
       await request(app).get('/health');
       await request(app).get('/health');
       
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       const metricsText = response.text;
       
       // The counter should be present and have recorded requests
@@ -160,7 +194,7 @@ describe('Prometheus Metrics Endpoint', () => {
     test('should track request latency histogram', async () => {
       await request(app).get('/health');
       
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       const metricsText = response.text;
       
       // Should have histogram buckets and sum/count
@@ -172,7 +206,7 @@ describe('Prometheus Metrics Endpoint', () => {
     test('should include correct labels (method, route, status_code)', async () => {
       await request(app).get('/health');
       
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       const metricsText = response.text;
       
       // Check for presence of label names in metrics output
@@ -184,7 +218,7 @@ describe('Prometheus Metrics Endpoint', () => {
     test('should handle 404 responses in metrics', async () => {
       await request(app).get('/nonexistent-route');
       
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       const metricsText = response.text;
       
       // Should record the 404 request
@@ -194,7 +228,7 @@ describe('Prometheus Metrics Endpoint', () => {
     test('should expose the configured latency buckets (10ms, 50ms, 100ms, 500ms, 1s, 5s)', async () => {
       await request(app).get('/health');
 
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       const metricsText = response.text;
 
       for (const le of ['0.01', '0.05', '0.1', '0.5', '1', '5', '+Inf']) {
@@ -207,7 +241,7 @@ describe('Prometheus Metrics Endpoint', () => {
     test('should record the normalized route including the API version mount', async () => {
       await request(app).get('/api/v1/users?limit=5');
 
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       const metricsText = response.text;
 
       // The route label is the matched pattern with its mount prefix, never
@@ -220,7 +254,7 @@ describe('Prometheus Metrics Endpoint', () => {
       // A random path must not create a per-path label (cardinality guard).
       await request(app).get('/definitely-not-a-real-route-42');
 
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       const metricsText = response.text;
 
       expect(metricsText).toContain('status_code="404"');
@@ -232,7 +266,7 @@ describe('Prometheus Metrics Endpoint', () => {
       await request(app).get('/health');
       await request(app).post('/federation').send({});
 
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       const metricsText = response.text;
 
       // Both the sum (with a real duration value) and the count must be present
@@ -250,7 +284,7 @@ describe('Prometheus Metrics Endpoint', () => {
       await request(app).get('/health');
       await request(app).post('/federation').send({});
       
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       const metricsText = response.text;
       
       // Should have labels for different methods
@@ -259,7 +293,7 @@ describe('Prometheus Metrics Endpoint', () => {
     });
 
     test('should not expose /metrics in the metrics itself (avoid infinite recursion in labels)', async () => {
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       const metricsText = response.text;
       
       // /metrics requests should not create metric entries that include /metrics in the route
@@ -281,7 +315,7 @@ describe('Prometheus Metrics Endpoint', () => {
         .set('X-Stellar-Signature', 'dummy-sig')
         .set('X-Stellar-Signer', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF');
 
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       const metricsText = response.text;
 
       // The route label must be the Express pattern, not the concrete value.
@@ -299,7 +333,7 @@ describe('Prometheus Metrics Endpoint', () => {
         .set('X-Stellar-Signature', 'dummy-sig')
         .set('X-Stellar-Signer', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF');
 
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       const metricsText = response.text;
 
       expect(metricsText).toMatch(/route="\/api\/v1\/users\/:username\/activity"/);
@@ -321,7 +355,7 @@ describe('Prometheus Metrics Endpoint', () => {
           .set('X-Stellar-Signer', 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF');
       }
 
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       const metricsText = response.text;
 
       // Collect every route label value recorded for the activity endpoint.
@@ -353,7 +387,7 @@ describe('Prometheus Metrics Endpoint', () => {
       // Clear previous metrics by not checking them
       await request(app).get('/health');
       
-      const metricsResponse = await request(app).get('/metrics');
+      const metricsResponse = await scrapeMetrics();
       const metricsText = metricsResponse.text;
       
       expect(metricsText).toContain('stellar_tags_http_requests_total');
@@ -363,7 +397,7 @@ describe('Prometheus Metrics Endpoint', () => {
     test('should track requests to /api/v1/time endpoint', async () => {
       await request(app).get('/api/v1/time');
       
-      const metricsResponse = await request(app).get('/metrics');
+      const metricsResponse = await scrapeMetrics();
       const metricsText = metricsResponse.text;
       
       expect(metricsText).toContain('stellar_tags_http_requests_total');
@@ -373,7 +407,7 @@ describe('Prometheus Metrics Endpoint', () => {
     test('should measure response times in histogram', async () => {
       await request(app).get('/health');
       
-      const metricsResponse = await request(app).get('/metrics');
+      const metricsResponse = await scrapeMetrics();
       const metricsText = metricsResponse.text;
       
       // Should have histogram with actual duration measurements
@@ -385,7 +419,7 @@ describe('Prometheus Metrics Endpoint', () => {
 
   describe('Prometheus format compliance', () => {
     test('should return properly formatted Prometheus text', async () => {
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       const lines = response.text.split('\n');
       
       // Should have help lines (starting with # HELP)
@@ -398,7 +432,7 @@ describe('Prometheus Metrics Endpoint', () => {
     });
 
     test('should include HELP and TYPE documentation for custom metrics', async () => {
-      const response = await request(app).get('/metrics');
+      const response = await scrapeMetrics();
       const metricsText = response.text;
       
       // Check for help text

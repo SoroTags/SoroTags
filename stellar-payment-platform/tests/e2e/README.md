@@ -20,7 +20,7 @@ The tests require a running dev stack (API + database + federation service + web
 | `E2E_FEDERATION_DOMAIN` | Yes | Federation domain used to build `user*domain` addresses, e.g. `localhost`. |
 | `E2E_WEBHOOK_URL` | Yes | URL of the webhook receiver the payment service delivers to, e.g. `http://localhost:4000/webhooks/payment`. |
 | `E2E_WEBHOOK_SECRET` | Yes | Shared secret used to sign/verify webhook payloads. |
-| `E2E_DB_URL` | No | Database connection string, if the suite needs to seed or clean up state. |
+| `E2E_DB_URL` | Yes | Connection string of the stack's database, used to delete the run's records. Falls back to `DATABASE_URL`. |
 | `E2E_TIMEOUT_MS` | No | Per-test timeout in milliseconds (default `30000`). |
 
 If any required variable is missing, the suites fail fast with a clear error rather than silently skipping.
@@ -70,8 +70,17 @@ npx jest tests/e2e/full-flow.e2e.test.js --runInBand
 Notes:
 
 - Use `--runInBand` so suites do not race on shared state.
-- The full-flow suite registers a unique username per run and cleans up after itself where possible.
 - Tests must run against a live stack; they will not pass against mocks.
+
+## Test Isolation
+
+Suites can run repeatedly without a database reset:
+
+- Every suite calls `e2ePrefix()` once and starts all its usernames with the result (a short fixed tag plus random characters from a UUID). Usernames are limited to 20 characters and cannot contain underscores, so the prefix is kept short.
+- Every suite has an `afterAll` hook that deletes only the records carrying its prefix. Jest runs `afterAll` even when `beforeAll` or a test fails.
+- Suites that mock Prisma clean their in-memory store with `purgeTestRecords(store, prefix)`. Suites that run against a live stack use `purgeDatabaseRecords(prefix)`, which also removes payment intents, webhook events and dead-letter entries.
+
+New suites must follow the same pattern.
 
 ## CI Integration Workflow
 

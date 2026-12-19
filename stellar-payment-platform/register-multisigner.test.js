@@ -339,6 +339,25 @@ describe('POST /register - Multi-Signer Threshold Verification', () => {
       expect(response.status).toBe(404);
       expect(response.body.error.message).toContain('Account not found on Horizon');
     });
+
+    it('should return 502 UPSTREAM_ERROR when Horizon times out', async () => {
+      const accountId = 'GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z';
+
+      verifyMultiSignerThreshold.mockRejectedValue(
+        Object.assign(new Error('Horizon timed out'), { code: 'UPSTREAM_ERROR', statusCode: 502 })
+      );
+
+      const response = await request(app)
+        .post('/register')
+        .send({
+          username: 'alice',
+          address: accountId,
+          signature: accountId,
+        });
+
+      expect(response.status).toBe(502);
+      expect(response.body.error.code).toBe('UPSTREAM_ERROR');
+    });
   });
 
   describe('Response Metadata', () => {

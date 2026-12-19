@@ -43,6 +43,11 @@ jobs:
         if: always()
         run: docker compose --profile integration down -v
 
+  # Test isolation: each e2e suite prefixes its usernames with a random
+  # `e2etest...` value and deletes the records carrying that prefix in afterAll,
+  # which Jest runs even when beforeAll or a test fails. Runs therefore do not
+  # need a database reset between them. Live suites delete through E2E_DB_URL.
+  # See stellar-payment-platform/tests/e2e/README.md.
   e2e-tests:
     name: End-to-End Flow Tests
     runs-on: ubuntu-latest
@@ -82,6 +87,7 @@ jobs:
           E2E_BASE_URL: http://localhost:3000
           E2E_FEDERATION_URL: http://localhost:3000/federation
           E2E_WEBHOOK_SECRET: ${{ secrets.E2E_WEBHOOK_SECRET }}
+          E2E_DB_URL: postgresql://postgres:postgres@localhost:5432/stellar_tags?schema=public
         run: npx jest tests/e2e/full-flow.e2e.test.js --runInBand --forceExit
 
       - name: Run remaining e2e suites
@@ -89,6 +95,7 @@ jobs:
           E2E_BASE_URL: http://localhost:3000
           E2E_FEDERATION_URL: http://localhost:3000/federation
           E2E_WEBHOOK_SECRET: ${{ secrets.E2E_WEBHOOK_SECRET }}
+          E2E_DB_URL: postgresql://postgres:postgres@localhost:5432/stellar_tags?schema=public
         run: npx jest tests/e2e --runInBand --forceExit
 
       - name: Dump dev stack logs on failure
