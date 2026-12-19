@@ -4,6 +4,32 @@ use soroban_sdk::{
     Env, Symbol, Vec,
 };
 
+// ── Event topics ─────────────────────────────────────────────────────────────
+//
+// The first topic of every event names it; see docs/contract-events.md for the
+// full schemas. `symbol_short!` builds a `Symbol` at compile time but only fits
+// 9 characters, so longer names are kept as strings and turned into a `Symbol`
+// by `event_topic` when the event is published.
+
+const EVENT_ROUTED: Symbol = symbol_short!("routed");
+const EVENT_REFUNDED: Symbol = symbol_short!("refunded");
+const EVENT_WITHDRAWN: Symbol = symbol_short!("withdrawn");
+const EVENT_PAUSE: Symbol = symbol_short!("pause");
+
+const EVENT_PAYMENT_INITIATED: &str = "payment_initiated";
+const EVENT_ROUTING_FAILED: &str = "routing_failed";
+const EVENT_REFUND_CLAIMED: &str = "refund_claimed";
+const EVENT_OWNERSHIP_TRANSFERRED: &str = "ownership_transferred";
+const EVENT_ACTION_QUEUED: &str = "action_queued";
+const EVENT_ACTION_EXECUTED: &str = "action_executed";
+const EVENT_ACTION_CANCELLED: &str = "action_cancelled";
+const EVENT_EMERGENCY_FREEZE: &str = "emergency_freeze";
+const EVENT_UNFREEZE: &str = "unfreeze";
+
+fn event_topic(env: &Env, name: &str) -> Symbol {
+    Symbol::new(env, name)
+}
+
 // ── Packed UserSpending helpers ──────────────────────────────────────────────
 //
 // Issue #519: Replace the two-field UserSpending contracttype with a single
@@ -340,8 +366,69 @@ impl PaymentRouter {
         );
 
         env.events().publish(
-            (symbol_short!("refunded"), user.clone(), token.clone()),
+            (EVENT_REFUNDED, user.clone(), token.clone()),
             amount,
+        );
+    }
+
+    /// Debits the user's refund balance and pays it out. Callers must have
+    /// already authorized `user`: the host rejects a second `require_auth` for
+    /// the same address within one invocation.
+    fn pay_out_refund(
+        env: &Env,
+        user: &Address,
+        token: &Address,
+        amount: i128,
+    ) -> Result<(), Error> {
+        if amount <= 0 {
+            return Err(Error::NoRefundAvailable);
+        }
+
+        let current_balance = Self::get_refund_balance_internal(env, user, token);
+        if amount > current_balance {
+            return Err(Error::NoRefundAvailable);
+        }
+
+        let key = DataKey::RefundBalance(user.clone(), token.clone());
+        let new_balance = current_balance - amount;
+        if new_balance > 0 {
+            env.storage().persistent().set(&key, &new_balance);
+            env.storage().persistent().extend_ttl(
+                &key,
+                Self::PERSISTENT_LIFETIME_THRESHOLD,
+                Self::PERSISTENT_BUMP_AMOUNT,
+            );
+        } else {
+            env.storage().persistent().remove(&key);
+        }
+
+        let contract_address = env.current_contract_address();
+        let token_client = token::Client::new(env, token);
+        token_client.transfer(&contract_address, user, &amount);
+
+        env.events()
+            .publish((EVENT_WITHDRAWN, user.clone(), token.clone()), amount);
+        env.events().publish(
+            (
+                event_topic(env, EVENT_REFUND_CLAIMED),
+                user.clone(),
+                token.clone(),
+            ),
+            (amount, env.ledger().timestamp()),
+        );
+
+        log!(env, "Refund balance withdrawn by user");
+        Ok(())
+    }
+
+    fn publish_ownership_transferred(env: &Env, old_owner: &Address, new_owner: &Address) {
+        env.events().publish(
+            (
+                event_topic(env, EVENT_OWNERSHIP_TRANSFERRED),
+                old_owner.clone(),
+                new_owner.clone(),
+            ),
+            env.ledger().timestamp(),
         );
     }
 
@@ -381,7 +468,7 @@ impl PaymentRouter {
         sender.require_auth();
 
         env.events().publish(
-            (Symbol::new(env, "payment_initiated"), sender.clone()),
+            (event_topic(env, EVENT_PAYMENT_INITIATED), sender.clone()),
             amount,
         );
 
@@ -510,6 +597,14 @@ impl PaymentRouter {
                         "Recipient transfer failed; crediting sender refund balance"
                     );
                     token_client.transfer(sender, &env.current_contract_address(), &remainder);
+                    env.events().publish(
+                        (
+                            event_topic(env, EVENT_ROUTING_FAILED),
+                            sender.clone(),
+                            recipient.clone(),
+                        ),
+                        (token_address.clone(), remainder),
+                    );
                     Self::credit_refund_balance(env, sender, token_address, remainder);
                 }
             }
@@ -529,7 +624,7 @@ impl PaymentRouter {
 
         // Emit routed event
         env.events().publish(
-            (symbol_short!("routed"), sender.clone(), recipient.clone()),
+            (EVENT_ROUTED, sender.clone(), recipient.clone()),
             amount,
         );
 
@@ -638,7 +733,7 @@ impl PaymentRouter {
         );
 
         env.events().publish(
-            (Symbol::new(&env, "action_queued"), admin),
+            (event_topic(&env, EVENT_ACTION_QUEUED), admin),
             (nonce, queued_at),
         );
 
@@ -710,6 +805,7 @@ impl PaymentRouter {
             }
             ActionType::TransferAdmin(new_admin) => {
                 env.storage().instance().set(&DataKey::Admin, &new_admin);
+                Self::publish_ownership_transferred(&env, &admin, &new_admin);
             }
             ActionType::Upgrade(new_wasm_hash) => {
                 env.deployer().update_current_contract_wasm(new_wasm_hash);
@@ -722,7 +818,7 @@ impl PaymentRouter {
         );
 
         env.events()
-            .publish((Symbol::new(&env, "action_executed"), admin), nonce);
+            .publish((event_topic(&env, EVENT_ACTION_EXECUTED), admin), nonce);
 
         log!(&env, "Timelock action executed for nonce {}", nonce);
         Ok(())
@@ -747,7 +843,7 @@ impl PaymentRouter {
         env.storage().persistent().remove(&key);
 
         env.events()
-            .publish((Symbol::new(&env, "action_cancelled"), admin), nonce);
+            .publish((event_topic(&env, EVENT_ACTION_CANCELLED), admin), nonce);
 
         log!(&env, "Timelock action cancelled for nonce {}", nonce);
         Ok(())
@@ -775,7 +871,7 @@ impl PaymentRouter {
         );
 
         env.events().publish(
-            (Symbol::new(&env, "emergency_freeze"), admin),
+            (event_topic(&env, EVENT_EMERGENCY_FREEZE), admin),
             env.ledger().timestamp(),
         );
 
@@ -800,7 +896,7 @@ impl PaymentRouter {
         );
 
         env.events().publish(
-            (Symbol::new(&env, "unfreeze"), admin),
+            (event_topic(&env, EVENT_UNFREEZE), admin),
             env.ledger().timestamp(),
         );
 
@@ -1030,7 +1126,7 @@ impl PaymentRouter {
             Self::INSTANCE_BUMP_AMOUNT,
         );
 
-        env.events().publish((symbol_short!("pause"),), (paused,));
+        env.events().publish((EVENT_PAUSE,), (paused,));
 
         Ok(())
     }
@@ -1181,11 +1277,11 @@ impl PaymentRouter {
     /// # Panics
     /// Panics if an admin is already set and it does not authorize the call.
     pub fn set_admin(env: Env, new_admin: Address) -> Result<(), Error> {
-        if let Some(admin) = env
+        let old_admin = env
             .storage()
             .instance()
-            .get::<DataKey, Address>(&DataKey::Admin)
-        {
+            .get::<DataKey, Address>(&DataKey::Admin);
+        if let Some(admin) = &old_admin {
             admin.require_auth();
         }
         env.storage().instance().set(&DataKey::Admin, &new_admin);
@@ -1193,6 +1289,9 @@ impl PaymentRouter {
             Self::INSTANCE_LIFETIME_THRESHOLD,
             Self::INSTANCE_BUMP_AMOUNT,
         );
+        if let Some(admin) = &old_admin {
+            Self::publish_ownership_transferred(&env, admin, &new_admin);
+        }
         Ok(())
     }
 
@@ -1217,6 +1316,7 @@ impl PaymentRouter {
             Self::INSTANCE_LIFETIME_THRESHOLD,
             Self::INSTANCE_BUMP_AMOUNT,
         );
+        Self::publish_ownership_transferred(&env, &current_admin, &new_admin);
         Ok(())
     }
 
@@ -1400,39 +1500,7 @@ impl PaymentRouter {
     ) -> Result<(), Error> {
         user.require_auth();
 
-        if amount <= 0 {
-            return Err(Error::NoRefundAvailable);
-        }
-
-        let current_balance = Self::get_refund_balance_internal(&env, &user, &token);
-        if amount > current_balance {
-            return Err(Error::NoRefundAvailable);
-        }
-
-        let key = DataKey::RefundBalance(user.clone(), token.clone());
-        let new_balance = current_balance - amount;
-        if new_balance > 0 {
-            env.storage().persistent().set(&key, &new_balance);
-            env.storage().persistent().extend_ttl(
-                &key,
-                Self::PERSISTENT_LIFETIME_THRESHOLD,
-                Self::PERSISTENT_BUMP_AMOUNT,
-            );
-        } else {
-            env.storage().persistent().remove(&key);
-        }
-
-        let contract_address = env.current_contract_address();
-        let token_client = token::Client::new(&env, &token);
-        token_client.transfer(&contract_address, &user, &amount);
-
-        env.events().publish(
-            (symbol_short!("withdrawn"), user.clone(), token.clone()),
-            amount,
-        );
-
-        log!(&env, "Refund balance withdrawn by user");
-        Ok(())
+        Self::pay_out_refund(&env, &user, &token, amount)
     }
 
     /// Claims and withdraws the entire available refund balance for a user and token.
@@ -1456,7 +1524,7 @@ impl PaymentRouter {
             return Err(Error::NoRefundAvailable);
         }
 
-        Self::withdraw_refund(env, user, token, current_balance)?;
+        Self::pay_out_refund(&env, &user, &token, current_balance)?;
         Ok(current_balance)
     }
 

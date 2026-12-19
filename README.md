@@ -339,6 +339,7 @@ To ensure a seamless local developer installation requiring zero guesswork, plea
 
 ### Server (`stellar-payment-platform/.env` or exported directly)
 - `DATABASE_URL` - **(Required)** PostgreSQL connection string used by Prisma (see [Database setup](#database-setup)).
+- `PAYMENT_ROUTER_CONTRACT_ID` - **(Required)** ID of the deployed `payment_router` contract, 56 characters starting with `C`. The server exits at startup if it is missing or malformed. `CONTRACT_ID` is still read as a fallback.
 - `DB_POOL_SIZE` - (Optional) Maximum number of connections in the Prisma connection pool, applied as `connection_limit` on `DATABASE_URL`. Defaults to `10`.
 - `DB_POOL_TIMEOUT` - (Optional) Seconds a query waits for a free pooled connection before failing, applied as `pool_timeout` on `DATABASE_URL`. Defaults to `30`.
 - `PORT` - (Optional) The port for the Node.js server to listen on. Defaults to `5000`.
@@ -379,6 +380,20 @@ Both files rotate **daily and whenever they pass 20MB**, older files are gzipped
 anything beyond the retention window is deleted, so logs cannot exhaust the disk. A
 human-readable copy is also printed to the console (silenced when `NODE_ENV=test`, which
 also disables file output so test runs leave no logs behind).
+
+### Production log format
+
+With `NODE_ENV=production` the server writes one JSON object per line to stdout.
+Other environments keep their existing output.
+
+| Field | Present | Description |
+| --- | --- | --- |
+| `timestamp` | always | ISO 8601 time |
+| `level` | always | `info`, `warn`, `error`, ... |
+| `service` | always | `stellar-payment-platform` |
+| `message` | always | Log message |
+| `traceId` | during a request | The `X-Request-ID` request header, or the correlation ID if it was not sent |
+| `error` | when an error is logged | `type`, `message` and `stack` |
 
 ### PII in debug logs
 

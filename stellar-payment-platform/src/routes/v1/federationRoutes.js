@@ -9,6 +9,7 @@ const {
 } = require('../../cache');
 const { validateSchema } = require('../../middleware/validateSchema');
 const { ApiError } = require('../../errors');
+const { logger } = require('../../logger');
 const { federationQuerySchema } = require('../../schemas');
 const { asyncHandler } = require('../../middleware/asyncHandler');
 
@@ -102,7 +103,7 @@ router.get(
         );
       }
     } catch (error) {
-      console.log("FEDERATION LOOKUP ERROR:", error);
+      logger.error({ err: error }, 'FEDERATION LOOKUP ERROR:');
       const dbError = new Error('Database lookup failed', { cause: error });
       dbError.statusCode = 500;
       return next(dbError);

@@ -1,0 +1,123 @@
+name: Testnet E2E
+
+# Manual only: the suite submits real transactions to Stellar testnet.
+on:
+  workflow_dispatch:
+    inputs:
+      contract_id:
+        description: 'payment_router contract ID (C...). Defaults to the PAYMENT_ROUTER_CONTRACT_ID variable.'
+        required: false
+        type: string
+      sender_secret:
+        description: 'TESTNET-ONLY secret key (S...) to pay from. Defaults to the repo secret, then a new account.'
+        required: false
+        type: string
+      recipient_public:
+        description: 'Testnet public key (G...) to pay. Defaults to the repo variable, then a new account.'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+# Runs may share accounts, so they must not overlap.
+concurrency:
+  group: testnet-e2e
+
+jobs:
+  payment-flow:
+    name: Testnet payment flow
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ./stellar-payment-platform
+
+    services:
+      postgres:
+        image: postgres:16.3
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: stellar_tags_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/stellar_tags_test?schema=public
+      PORT: '5000'
+
+    steps:
+      # Read the inputs from the event file so the secret key is masked before
+      # it can show up in a logged command or environment.
+      - name: Resolve contract and accounts
+        working-directory: .
+        env:
+          DEFAULT_CONTRACT_ID: ${{ vars.PAYMENT_ROUTER_CONTRACT_ID }}
+          DEFAULT_SENDER_SECRET: ${{ secrets.E2E_TESTNET_SENDER_SECRET }}
+          DEFAULT_RECIPIENT_PUBLIC: ${{ vars.E2E_TESTNET_RECIPIENT_PUBLIC }}
+        run: |
+          input() { jq -r --arg name "$1" '.inputs[$name] // ""' "$GITHUB_EVENT_PATH"; }
+
+          sender_secret="$(input sender_secret)"
+          if [ -n "$sender_secret" ]; then
+            echo "::add-mask::$sender_secret"
+          fi
+          contract_id="$(input contract_id)"
+          contract_id="${contract_id:-$DEFAULT_CONTRACT_ID}"
+          recipient_public="$(input recipient_public)"
+
+          if [ -z "$contract_id" ]; then
+            echo "::error::Pass contract_id or set the PAYMENT_ROUTER_CONTRACT_ID repository variable."
+            exit 1
+          fi
+
+          {
+            echo "PAYMENT_ROUTER_CONTRACT_ID=$contract_id"
+            echo "E2E_TESTNET_SENDER_SECRET=${sender_secret:-$DEFAULT_SENDER_SECRET}"
+            echo "E2E_TESTNET_RECIPIENT_PUBLIC=${recipient_public:-$DEFAULT_RECIPIENT_PUBLIC}"
+          } >> "$GITHUB_ENV"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: ./stellar-payment-platform/package-lock.json
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Apply database migrations
+        run: npm run prisma:deploy
+
+      - name: Start API server
+        run: |
+          nohup node server.js > server.log 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:5000/api/v1/time > /dev/null; then
+              echo "API is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::API server did not start"
+          exit 1
+
+      - name: Run testnet payment flow
+        env:
+          E2E_TESTNET: 'true'
+          E2E_BASE_URL: http://localhost:5000
+        run: npx jest tests/e2e/payment-flow.test.js --runInBand --forceExit
+
+      - name: Print server log on failure
+        if: failure()
+        run: cat server.log || true

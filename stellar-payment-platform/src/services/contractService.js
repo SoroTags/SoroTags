@@ -1,8 +1,31 @@
-const { rpc, Contract, xdr, scValToNative, TransactionBuilder, Account, Keypair, Networks } = require('@stellar/stellar-sdk');
+const { rpc, Contract, xdr, scValToNative, TransactionBuilder, Account, Keypair, Networks, StrKey } = require('@stellar/stellar-sdk');
+const { logger } = require('../logger');
 
 const RPC_URL = process.env.SOROBAN_RPC_URL || 'https://soroban-testnet.stellar.org';
-const CONTRACT_ID = process.env.CONTRACT_ID;
+// CONTRACT_ID is the older name for the same value; existing deployments may
+// still only set that one.
+const CONTRACT_ID = process.env.PAYMENT_ROUTER_CONTRACT_ID || process.env.CONTRACT_ID;
 
+const assertValidContractId = (id) => {
+  if (!id) {
+    throw new Error(
+      'PAYMENT_ROUTER_CONTRACT_ID environment variable is not set. ' +
+        'Expected the payment_router contract ID: 56 characters starting with "C".',
+    );
+  }
+  if (!StrKey.isValidContract(id)) {
+    throw new Error(
+      `PAYMENT_ROUTER_CONTRACT_ID is invalid: "${id}". ` +
+        'Expected the payment_router contract ID: 56 characters starting with "C".',
+    );
+  }
+};
+
+// Fail at startup rather than on the first contract call. Skipped under test,
+// like config/envCheck.js, because most suites mock the Stellar SDK.
+if (process.env.NODE_ENV !== 'test') {
+  assertValidContractId(CONTRACT_ID);
+}
 
 let cache = {
   data: null,
@@ -13,7 +36,7 @@ const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 
 async function getContractStatus() {
   if (!CONTRACT_ID) {
-    throw new Error('CONTRACT_ID environment variable is not set');
+    throw new Error('PAYMENT_ROUTER_CONTRACT_ID environment variable is not set');
   }
 
   const now = Date.now();
@@ -99,7 +122,7 @@ async function getContractStatus() {
       status.version = Number(scValToNative(sim.result.retval));
     }
   } catch (error) {
-    console.error('Failed to simulate version() call:', error);
+    logger.error({ err: error }, 'Failed to simulate version() call:');
   }
 
   cache.data = status;

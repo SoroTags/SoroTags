@@ -4,7 +4,11 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-stellar-sdk = { version = "0.5.0", default-features = false }
 tokio = { version = "1.0", features = ["full"] }
-soroban-client = "20.0.0"
 reqwest = { version = "0.11", features = ["json"] }
+arbitrary = "=1.3.2"
+soroban-sdk = { version = "20.0.0", features = ["testutils"] }
+payment_router = { path = "../../payment_router", features = ["testutils"] }
+
+[patch.crates-io]
+ethnum = { path = "../../payment_router/ethnum-patch" }

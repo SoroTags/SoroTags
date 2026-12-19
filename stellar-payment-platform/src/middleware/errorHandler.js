@@ -77,7 +77,9 @@ const buildErrorHandler = (isPrismaConnectionError) =>
 
     if (statusCode >= 500) {
       const referenceId = crypto.randomUUID();
-      if (process.env.NODE_ENV !== 'test') {
+      // Production output must stay pure JSON, and the logger call below already
+      // records the error there.
+      if (process.env.NODE_ENV !== 'test' && process.env.NODE_ENV !== 'production') {
         console.warn(`[Correlation ID: ${req.correlationId}] [Error ID: ${referenceId}]`, err);
       }
       logger.error(`[Correlation ID: ${req.correlationId}] [Error ID: ${referenceId}]`, err);

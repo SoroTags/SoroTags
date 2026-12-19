@@ -24,6 +24,11 @@ services:
       # serving traffic with an out-of-sync schema.
       - key: MIGRATION_POLICY
         value: strict
+      # Required: the server exits at startup without a valid contract ID.
+      # Render prompts for the value when the blueprint is first created; set it
+      # by hand on services that already exist.
+      - key: PAYMENT_ROUTER_CONTRACT_ID
+        sync: false
       - key: DATABASE_URL
         fromDatabase:
           name: stellar-tags-db

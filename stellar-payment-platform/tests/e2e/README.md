@@ -9,6 +9,7 @@ This directory contains end-to-end tests that exercise the platform against a **
 | `registration.e2e.test.js` | Registration endpoint in isolation. |
 | `federation.e2e.test.js` | Federation resolution endpoint in isolation. |
 | `full-flow.e2e.test.js` | Full journey: register a user → resolve via `GET /federation` → create a payment intent → simulate webhook delivery → assert the webhook payload. |
+| `payment-flow.test.js` | Real payment on testnet: register two accounts → route XLM through the `payment_router` contract → assert the recipient's ledger balance increased → deregister both. Skipped unless `E2E_TESTNET=true`. |
 
 ## Required Environment Setup
 
@@ -24,6 +25,28 @@ The tests require a running dev stack (API + database + federation service + web
 | `E2E_TIMEOUT_MS` | No | Per-test timeout in milliseconds (default `30000`). |
 
 If any required variable is missing, the suites fail fast with a clear error rather than silently skipping.
+
+### Testnet payment flow
+
+`payment-flow.test.js` submits real testnet transactions, so it is opt-in and has its own variables:
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `E2E_TESTNET` | Yes | Set to `true` to run the suite. It is skipped otherwise, including in the default `npm test` run. |
+| `PAYMENT_ROUTER_CONTRACT_ID` | Yes | ID (`C...`) of a deployed and initialized testnet `payment_router` contract. |
+| `E2E_BASE_URL` | No | Base URL of the running API (default `http://localhost:5000`). |
+| `E2E_TESTNET_SENDER_SECRET` | No | Secret key (`S...`) of a testnet account to pay from. A new account is created when unset. |
+| `E2E_TESTNET_RECIPIENT_PUBLIC` | No | Public key (`G...`) of a testnet account to pay. A new account is created when unset. |
+| `SOROBAN_RPC_URL` | No | Soroban RPC endpoint (default `https://soroban-testnet.stellar.org`). |
+| `HORIZON_BASE` | No | Horizon endpoint (default `https://horizon-testnet.stellar.org`). |
+
+Accounts that do not exist on testnet yet are funded through Friendbot. Never use a mainnet key here.
+
+```bash
+E2E_TESTNET=true PAYMENT_ROUTER_CONTRACT_ID=C... npx jest tests/e2e/payment-flow.test.js --runInBand
+```
+
+In CI, run the **Testnet E2E** workflow (`.github/workflows/e2e.yml`) by hand from the Actions tab. It takes the contract ID and accounts as optional inputs, and falls back to the `PAYMENT_ROUTER_CONTRACT_ID` and `E2E_TESTNET_RECIPIENT_PUBLIC` repository variables and the `E2E_TESTNET_SENDER_SECRET` secret.
 
 ## Starting the Local Dev Stack
 

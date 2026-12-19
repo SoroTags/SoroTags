@@ -58,6 +58,15 @@ The script:
 | --- | --- |
 | `test_payment_routing` | Routes a payment through the contract and verifies the result via local Horizon. |
 | `test_emergency_withdraw_integration` | Deploys the contract, funds it with tokens, calls `emergency_withdraw` as the admin, and asserts the treasury received the withdrawn funds. |
+| `test_failed_routing_and_refund_events` | Routes a payment that cannot be delivered, claims the refund, and asserts the topics and data of `routing_failed` and `refund_claimed`. |
+| `test_ownership_transferred_events` | Changes the admin through every supported path and asserts `ownership_transferred` each time. |
+
+The two event tests run the contract in an in-process Soroban host, so they need
+no network. Run the Rust tests with:
+
+```bash
+cargo run --manifest-path tests/integration/Cargo.toml
+```
 
 ## Deploying the contract only
 

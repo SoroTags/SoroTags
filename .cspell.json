@@ -83,6 +83,10 @@
     "postgresql",
     "gitignore",
     "monorepo",
-    "repo"
+    "repo",
+    "Friendbot",
+    "timelocked",
+    "trustline",
+    "indexers"
   ]
 }

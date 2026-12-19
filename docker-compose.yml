@@ -71,6 +71,7 @@ services:
       REDIS_URL: redis://redis:6379
       PORT: "5000"
       LOG_DIR: /app/logs
+      PAYMENT_ROUTER_CONTRACT_ID: ${PAYMENT_ROUTER_CONTRACT_ID:-CDNQ7OMHIFOLZHOKWQLOGDW7CF3DRMKXJC6OULNGNBWF4O4NO2NEIGER}
     volumes:
       # Keep rotated logs across container restarts. The transports cap the
       # volume's growth by rotating daily / at 20MB and pruning old archives.
@@ -122,6 +123,7 @@ services:
       dockerfile: Dockerfile.test
     environment:
       PORT: "5001"
+      PAYMENT_ROUTER_CONTRACT_ID: ${PAYMENT_ROUTER_CONTRACT_ID:-CDNQ7OMHIFOLZHOKWQLOGDW7CF3DRMKXJC6OULNGNBWF4O4NO2NEIGER}
       DATABASE_URL: postgresql://postgres:postgres@postgres-test:5432/stellar_tags_test?schema=public
       # The seed script is idempotent: it upserts the same API keys on every
       # run, so the active key below is stable across restarts and re-seeds.
