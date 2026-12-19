@@ -1,11 +1,14 @@
-require("./src/utils/tracing");
+const { tracingSdk } = require("./src/utils/tracing");
 require("./config/envCheck");
 const express = require("express");
 const pinoHttp = require("pino-http");
 const cors = require("cors");
 const swaggerJsdoc = require("swagger-jsdoc");
 const swaggerUi = require("swagger-ui-express");
-const { securityMiddleware } = require("./src/middleware/security");
+const {
+  securityMiddleware,
+  permissionsPolicy,
+} = require("./src/middleware/security");
 const crypto = require("crypto");
 const rateLimit = require("express-rate-limit");
 const { RedisStore } = require("rate-limit-redis");
@@ -105,7 +108,9 @@ const swaggerOptions = {
   apis: ["./server.js", "./src/routes/v1/*.js"],
 };
 const swaggerSpec = swaggerJsdoc(swaggerOptions);
-app.use("/api-docs", swaggerUi.serve, swaggerUi.setup(swaggerSpec));
+// Swagger UI is mounted ahead of securityMiddleware because the API's strict CSP
+// would block its assets, so it needs the Permissions-Policy header separately.
+app.use("/api-docs", permissionsPolicy, swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 
 // #31 — Attach a correlation ID to every request before anything else runs so
 // all downstream middleware, handlers and logs can reference the same trace.
@@ -1448,6 +1453,13 @@ const gracefulShutdown = (server, prismaClient, signal, redis = null) => {
         await redis.quit();
       } catch (err) {
         logger.error(err, "Error disconnecting Redis during shutdown:");
+      }
+    }
+    if (tracingSdk) {
+      try {
+        await tracingSdk.shutdown();
+      } catch (err) {
+        logger.error(err, "Error flushing traces during shutdown:");
       }
     }
     process.exit(0);

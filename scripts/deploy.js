@@ -216,6 +216,12 @@ const verifyLocalWasmHash = (wasmPath, options = {}) => {
     return true;
   }
 
+  if (!expectedHash && options.dryRun) {
+    console.warn(`⚠️  Expected WASM hash manifest missing or invalid: ${options.hashManifestPath || WASM_HASH_MANIFEST_PATH}`);
+    console.warn('   A real deployment would abort here. Run the build command to generate it.');
+    return true;
+  }
+
   if (!expectedHash) {
     console.error(`❌ Expected WASM hash manifest missing or invalid: ${options.hashManifestPath || WASM_HASH_MANIFEST_PATH}`);
     console.error('   Run a clean build to generate it, or pass --skip-hash-check to bypass.');
@@ -398,11 +404,21 @@ const setEnvVariable = (filePath, key, value) => {
  */
 const updateAllConfigs = (contractId, envFiles = [], options = {}) => {
   const updated = [];
+  const sharedJsPath = path.join(
+    options.rootDir || ROOT_DIR,
+    'payment-dashboard',
+    'src',
+    'views',
+    'shared.js'
+  );
 
   if (options.dryRun) {
     logDryRun(`update config files with contract ID ${contractId}`);
     for (const envFile of envFiles) {
       logDryRun(`set PAYMENT_ROUTER_CONTRACT_ID/CONTRACT_ID/VITE_CONTRACT_ID in ${envFile}`);
+    }
+    if (options.updateSharedJs !== false && fs.existsSync(sharedJsPath)) {
+      logDryRun(`set CONTRACT_ID in ${sharedJsPath}`);
     }
     return updated;
   }
@@ -417,8 +433,6 @@ const updateAllConfigs = (contractId, envFiles = [], options = {}) => {
 
   // Also update payment-dashboard/src/views/shared.js if present and allowed
   if (options.updateSharedJs !== false) {
-    const rootDir = options.rootDir || ROOT_DIR;
-    const sharedJsPath = path.join(rootDir, 'payment-dashboard', 'src', 'views', 'shared.js');
     if (fs.existsSync(sharedJsPath)) {
       try {
         let content = fs.readFileSync(sharedJsPath, 'utf8');
@@ -522,7 +536,7 @@ const initializeContract = (options, contractId) => {
 
   if (options.dryRun) {
     logDryRun(
-      `stellar contract invoke --id ${contractId} --network ${network.name} -- initialize --admin ${options.admin} --treasury ${options.treasury} --fee_bps ${options.feeBps} --fee_cap ${options.feeCap} --max_amount ${options.maxAmount}`
+      `stellar contract invoke --id ${contractId} --network ${network.name} -- initialize --admin ${options.admin || '<admin>'} --treasury ${options.treasury || '<treasury>'} --fee_bps ${options.feeBps} --fee_cap ${options.feeCap} --max_amount ${options.maxAmount}`
     );
     return;
   }
@@ -660,6 +674,15 @@ const validateOptions = (options) => {
   }
 
   if (options.command === 'deploy' || options.command === 'init') {
+    // Nothing is submitted in a dry run, so it may go ahead without addresses.
+    if (options.dryRun) {
+      for (const name of ['admin', 'treasury']) {
+        if (!options[name]) {
+          console.warn(`⚠️  Missing --${name} address; a real ${options.command} would abort here.`);
+        }
+      }
+      return true;
+    }
     if (!options.admin) {
       console.error('❌ Missing --admin address.');
       return false;
@@ -778,7 +801,7 @@ const main = () => {
     verifyLocalWasmHash(wasmPath, options);
     const contractId = deployContract(options, wasmPath);
     if (options.dryRun) {
-      logDryRun('initialize contract after deploy');
+      initializeContract(options, '<contract-id>');
       updateAllConfigs('<contract-id>', options.envFiles, { dryRun: true });
       console.log('\n✅ Dry run complete. No transactions were submitted.');
       return;

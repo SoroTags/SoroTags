@@ -85,4 +85,13 @@ describe('Helmet Security Headers', () => {
     expect(policy).toContain('microphone=()');
     expect(policy).toContain('geolocation=()');
   });
+
+  it('should set Permissions-Policy on the Swagger UI and on 404 responses', async () => {
+    for (const path of ['/api-docs/', '/no-such-route']) {
+      const response = await request(app).get(path);
+      expect(response.header['permissions-policy']).toContain(
+        'camera=(), microphone=(), geolocation=()',
+      );
+    }
+  });
 });

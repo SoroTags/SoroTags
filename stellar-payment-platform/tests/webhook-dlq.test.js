@@ -44,6 +44,7 @@ const {
 
 const { prisma } = require('../prismaClient');
 const { logger } = require('../src/logger');
+const { webhookDeliveriesTotal } = require('../src/metrics');
 
 // Mock global.fetch for sendWebhook calls
 global.fetch = jest.fn();
@@ -228,6 +229,36 @@ describe('moveToDLQ', () => {
         lastError: 'Webhook responded with HTTP 503',
       },
     });
+
+    await closeWebhookQueue();
+  });
+});
+
+describe('webhook_deliveries_total failures', () => {
+  const readFailures = async () => {
+    const { values } = await webhookDeliveriesTotal.get();
+    return values.find(({ labels }) => labels.status === 'failure').value;
+  };
+
+  it('increments only once the retries are exhausted', async () => {
+    const webhook = { id: 'wh-1', username: 'alice', url: 'https://example.com/hook', secret: 's' };
+    const job = (attemptsMade) => ({
+      id: 'job-1',
+      attemptsMade,
+      opts: { attempts: 5 },
+      data: { webhook, payload: { event: 'payment.received', event_id: 'evt-1' } },
+    });
+    const error = new Error('Webhook responded with HTTP 503');
+    const before = await readFailures();
+
+    startWebhookWorker({ prisma, poolRunFn: async () => {} });
+    const onFailed = mockWorkerOn.mock.calls.find(([event]) => event === 'failed')[1];
+
+    await onFailed(job(1), error);
+    expect(await readFailures()).toBe(before);
+
+    await onFailed(job(5), error);
+    expect(await readFailures()).toBe(before + 1);
 
     await closeWebhookQueue();
   });
