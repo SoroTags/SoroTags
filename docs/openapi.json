@@ -211,6 +211,24 @@
           "403": { "$ref": "#/components/responses/Forbidden" }
         }
       }
+    },
+    "/version": {
+      "get": {
+        "tags": ["Stats"],
+        "summary": "Report the running deployment version",
+        "operationId": "getVersion",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Deployment metadata",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Version" }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -263,9 +281,33 @@
         }
       },
       "Unauthorized": {
-        "description": "Authentication required",
+        "description": "Authentication required. A rejected JWT carries the code TOKEN_EXPIRED (the session ended, log in again) or TOKEN_INVALID (malformed, tampered or otherwise unverifiable).",
         "content": {
-          "application/json": { "schema": { "$ref": "#/components/schemas/Error" } }
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                { "$ref": "#/components/schemas/TokenError" },
+                { "$ref": "#/components/schemas/Error" }
+              ]
+            },
+            "examples": {
+              "TOKEN_EXPIRED": {
+                "value": {
+                  "success": false,
+                  "error": {
+                    "code": "TOKEN_EXPIRED",
+                    "message": "Your session has expired. Please log in again."
+                  }
+                }
+              },
+              "TOKEN_INVALID": {
+                "value": {
+                  "success": false,
+                  "error": { "code": "TOKEN_INVALID", "message": "Invalid token." }
+                }
+              }
+            }
+          }
         }
       },
       "Forbidden": {
@@ -346,6 +388,32 @@
           "totalAddresses": { "type": "integer" },
           "totalActivity": { "type": "integer" },
           "period": { "type": "string" }
+        }
+      },
+      "Version": {
+        "type": "object",
+        "required": ["version", "commitSha", "contractId", "nodeEnv"],
+        "properties": {
+          "version": { "type": "string", "description": "Server version from package.json" },
+          "commitSha": { "type": "string", "description": "Commit the server was built from, or \"unknown\"" },
+          "contractId": { "type": "string", "description": "Configured payment router contract, or \"unknown\"" },
+          "nodeEnv": { "type": "string" }
+        }
+      },
+      "TokenError": {
+        "type": "object",
+        "required": ["success", "error"],
+        "properties": {
+          "success": { "type": "boolean", "const": false },
+          "error": {
+            "type": "object",
+            "required": ["code", "message"],
+            "properties": {
+              "code": { "type": "string", "enum": ["TOKEN_EXPIRED", "TOKEN_INVALID"] },
+              "message": { "type": "string" }
+            }
+          },
+          "correlation_id": { "type": "string" }
         }
       },
       "Error": {
