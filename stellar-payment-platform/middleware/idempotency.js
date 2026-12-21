@@ -5,6 +5,25 @@ const { ApiError } = require('../src/errors');
 const IDEMPOTENCY_HEADER = 'X-Idempotency-Key';
 const CACHE_EXPIRATION_SECONDS = 24 * 60 * 60; // 24 hours
 
+// Stable JSON serialization so that semantically identical payloads (key order
+// differences, etc.) produce the same fingerprint.
+const stableStringify = (value) => {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(stableStringify).join(',')}]`;
+  }
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(value[k])}`).join(',')}}`;
+};
+
+const fingerprintRequest = (req) =>
+  crypto
+    .createHash('sha256')
+    .update(stableStringify({ body: req.body ?? null, query: req.query ?? null }))
+    .digest('hex');
+
 // Methods that create or mutate server-side state and therefore benefit from
 // idempotency protection against retries/double-clicks. Read-only methods
 // (GET, HEAD, OPTIONS) are never idempotency-protected.
@@ -44,13 +63,23 @@ const idempotencyMiddleware = (redisClient) => {
     // Include the method and path in the cache key so identical keys on
     // different endpoints/methods do not collide.
     const cacheKey = `idempotency:${req.method}:${req.path}:${crypto.createHash('sha256').update(key).digest('hex')}`;
+    const fingerprint = fingerprintRequest(req);
 
     try {
       // 3. Check for existing cached response
       if (redisClient && redisClient.isReady) {
         const cached = await redisClient.get(cacheKey);
         if (cached) {
-          const { status, body } = JSON.parse(cached);
+          const { status, body, fingerprint: storedFingerprint } = JSON.parse(cached);
+          if (storedFingerprint && storedFingerprint !== fingerprint) {
+            return next(
+              new ApiError(
+                'IDEMPOTENCY_KEY_CONFLICT',
+                'Idempotency key was already used with a different request payload',
+                409,
+              ),
+            );
+          }
           res.setHeader('X-Idempotent-Replay', 'true');
           return res.status(status).json(body);
         }
@@ -60,6 +89,14 @@ const idempotencyMiddleware = (redisClient) => {
           // Check expiration for memory cache manually
           if (Date.now() > cached.expiresAt) {
             memoryCache.delete(cacheKey);
+          } else if (cached.fingerprint && cached.fingerprint !== fingerprint) {
+            return next(
+              new ApiError(
+                'IDEMPOTENCY_KEY_CONFLICT',
+                'Idempotency key was already used with a different request payload',
+                409,
+              ),
+            );
           } else {
             res.setHeader('X-Idempotent-Replay', 'true');
             return res.status(cached.status).json(cached.body);
@@ -79,7 +116,8 @@ const idempotencyMiddleware = (redisClient) => {
       if (res.statusCode >= 200 && res.statusCode < 300) {
         const cacheData = {
           status: res.statusCode,
-          body
+          body,
+          fingerprint
         };
 
         try {
