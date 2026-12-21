@@ -226,6 +226,9 @@ pub enum DataKey {
     /// When `true` the contract is frozen: payments and timelock executions
     /// are blocked.  Stored as `bool` in instance storage.
     Frozen,
+    /// Whether a given `(asset_code, asset_issuer)` pair is on the admin-managed
+    /// asset allowlist.  Stored as `bool` in persistent storage.
+    AllowedAsset(Symbol, Address),
 }
 
 /// Contract-level errors returned instead of panicking, so callers get a
@@ -269,6 +272,8 @@ pub enum Error {
     /// The payment amount is zero or negative. Rejected before any other
     /// processing so meaningless transfers never touch ledger state.
     InvalidAmount = 16,
+    /// The asset is not on the admin-managed allowlist.
+    NotAllowed = 17,
 }
 
 /// Soroban contract that routes token payments between addresses while
