@@ -9,6 +9,11 @@ const {
 const { poolGet, poolRun, poolAll, etagCache } = require("../../db");
 const { logger } = require("../../logger");
 const { transferAccount, removeOwnedAlias } = require("../../services/registrationService");
+const {
+  initiateOwnershipTransfer,
+  completeOwnershipTransfer,
+  cancelOwnershipTransfer,
+} = require("../../services/ownershipTransferService");
 const { lookupCached, invalidateFederationCache } = require("../../cache");
 const federationCache = require("../../federationCache");
 const {
@@ -983,5 +988,79 @@ const removeAliasHandler = asyncHandler(async (req, res) => {
  */
 router.delete("/aliases/:username", removeAliasHandler);
 router.delete("/users/:username/alias", removeAliasHandler);
+
+/**
+ * @openapi
+ * /users/{username}/transfer/initiate:
+ *   post:
+ *     tags:
+ *       - v1
+ *     summary: Initiate a verified two-party ownership transfer for a Stellar tag
+ *     responses:
+ *       201:
+ *         description: Transfer request initiated
+ */
+router.post(
+  "/users/:username/transfer/initiate",
+  requireJson,
+  asyncHandler(async (req, res) => {
+    const transfer = await initiateOwnershipTransfer({
+      username: req.params.username,
+      targetAddress: req.body?.targetAddress,
+      senderSignature: req.body?.senderSignature,
+    });
+    return res.status(201).json({ ok: true, transfer });
+  }),
+);
+
+/**
+ * @openapi
+ * /users/{username}/transfer/{transferId}/accept:
+ *   post:
+ *     tags:
+ *       - v1
+ *     summary: Accept and complete a verified Stellar tag ownership transfer
+ *     responses:
+ *       200:
+ *         description: Ownership transfer completed
+ */
+router.post(
+  "/users/:username/transfer/:transferId/accept",
+  requireJson,
+  asyncHandler(async (req, res) => {
+    const result = await completeOwnershipTransfer({
+      username: req.params.username,
+      transferId: req.params.transferId,
+      recipientSignature: req.body?.recipientSignature,
+      redisClient: req.app?.locals?.redisClient || null,
+      req,
+    });
+    return res.status(200).json({ ok: true, ...result });
+  }),
+);
+
+/**
+ * @openapi
+ * /users/{username}/transfer/{transferId}/cancel:
+ *   post:
+ *     tags:
+ *       - v1
+ *     summary: Cancel a pending Stellar tag ownership transfer
+ *     responses:
+ *       200:
+ *         description: Ownership transfer cancelled
+ */
+router.post(
+  "/users/:username/transfer/:transferId/cancel",
+  requireJson,
+  asyncHandler(async (req, res) => {
+    const transfer = await cancelOwnershipTransfer({
+      username: req.params.username,
+      transferId: req.params.transferId,
+      senderSignature: req.body?.senderSignature,
+    });
+    return res.status(200).json({ ok: true, transfer });
+  }),
+);
 
 module.exports = router;
