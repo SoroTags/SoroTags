@@ -221,8 +221,94 @@ async function removeOwnedAlias({ username, signature, signerAddress, req }) {
   };
 }
 
+/**
+ * Authenticates ownership of an existing active alias and atomically promotes
+ * it to be the sole primary username for its Stellar address.
+ *
+ * @param {object} params
+ * @param {string} params.username
+ * @param {string|string[]} params.signature
+ * @param {string} [params.signerAddress]
+ * @param {object} [params.req]
+ * @returns {Promise<{username: string, address: string, isPrimary: true, previousPrimary: string|null, changed: boolean}>}
+ */
+async function promoteAliasToPrimary({ username, signature, signerAddress, req }) {
+  if (!username || typeof username !== 'string' || !username.trim()) {
+    throw new ApiError('INVALID_INPUT', 'Username is required');
+  }
+  const normalizedUsername = normalizeNameTag(username).toLowerCase();
+
+  await authenticateUsernameOwner({
+    username: normalizedUsername,
+    signature,
+    signerAddress,
+    operation: 'promote_alias',
+  });
+
+  const existing = await prisma.user.findFirst({
+    where: { username: normalizedUsername, deletedAt: null },
+  });
+
+  if (!existing) {
+    throw new ApiError('NOT_FOUND', 'Alias not found or has been deleted');
+  }
+
+  if (existing.isPrimary) {
+    return {
+      username: normalizedUsername,
+      address: existing.address,
+      isPrimary: true,
+      previousPrimary: normalizedUsername,
+      changed: false,
+    };
+  }
+
+  let previousPrimary = null;
+  await withTransaction(async (tx) => {
+    const currentPrimary = await tx.user.findFirst({
+      where: { address: existing.address, isPrimary: true, deletedAt: null },
+      select: { username: true },
+    });
+    previousPrimary = currentPrimary ? currentPrimary.username : null;
+
+    await tx.user.updateMany({
+      where: { address: existing.address, deletedAt: null, isPrimary: true },
+      data: { isPrimary: false },
+    });
+
+    await tx.user.update({
+      where: { username: normalizedUsername },
+      data: { isPrimary: true },
+    });
+  });
+
+  await recordActivity(prisma, {
+    username: normalizedUsername,
+    action: ACTIVITY_ACTIONS.PRIMARY_ALIAS_UPDATED || 'PRIMARY_ALIAS_UPDATED',
+    metadata: {
+      username: normalizedUsername,
+      address: existing.address,
+      previous_primary: previousPrimary,
+    },
+    req,
+  });
+
+  logger.info(
+    `Promoted alias ${normalizedUsername} to primary for address ${existing.address} (previous: ${previousPrimary || 'none'})`,
+  );
+
+  return {
+    username: normalizedUsername,
+    address: existing.address,
+    isPrimary: true,
+    previousPrimary,
+    changed: true,
+  };
+}
+
 module.exports = {
   transferAccount,
   removeAlias,
   removeOwnedAlias,
+  promoteAliasToPrimary,
 };

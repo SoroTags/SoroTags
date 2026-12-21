@@ -8,7 +8,11 @@ const {
 } = require("../../multisigner-verifier");
 const { poolGet, poolRun, poolAll, etagCache } = require("../../db");
 const { logger } = require("../../logger");
-const { transferAccount, removeOwnedAlias } = require("../../services/registrationService");
+const {
+  transferAccount,
+  removeOwnedAlias,
+  promoteAliasToPrimary,
+} = require("../../services/registrationService");
 const { lookupCached, invalidateFederationCache } = require("../../cache");
 const federationCache = require("../../federationCache");
 const {
@@ -983,5 +987,62 @@ const removeAliasHandler = asyncHandler(async (req, res) => {
  */
 router.delete("/aliases/:username", removeAliasHandler);
 router.delete("/users/:username/alias", removeAliasHandler);
+
+const promoteAliasHandler = asyncHandler(async (req, res) => {
+  const { username } = req.params;
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const signature = body.signature ?? req.get("X-Signature");
+  const signerAddress = body.signerAddress ?? body.signer_address ?? req.get("X-Signer-Address");
+
+  const promoted = await promoteAliasToPrimary({
+    username,
+    signature,
+    signerAddress,
+    req,
+  });
+
+  if (promoted.changed) {
+    if (typeof invalidateFederationCache === "function") {
+      invalidateFederationCache(promoted.username, promoted.address);
+      if (promoted.previousPrimary) {
+        invalidateFederationCache(promoted.previousPrimary, promoted.address);
+      }
+    }
+    if (federationCache && typeof federationCache.invalidate === "function") {
+      federationCache.invalidate(promoted.username);
+      if (promoted.previousPrimary) {
+        federationCache.invalidate(promoted.previousPrimary);
+      }
+    }
+  }
+
+  return res.status(200).json({
+    ok: true,
+    username: promoted.username,
+    address: promoted.address,
+    is_primary: true,
+    previous_primary: promoted.previousPrimary,
+    changed: promoted.changed,
+  });
+});
+
+/**
+ * @openapi
+ * /aliases/{username}/primary:
+ *   post:
+ *     tags:
+ *       - v1
+ *     summary: Promote an existing owned alias to primary
+ *     description: Verifies ownership and atomically promotes the alias to be the sole primary username for its Stellar address.
+ *     responses:
+ *       200:
+ *         description: Alias promoted to primary (or already primary)
+ *       401:
+ *         description: Signature verification failed
+ *       404:
+ *         description: Alias not found
+ */
+router.post("/aliases/:username/primary", promoteAliasHandler);
+router.put("/users/:username/primary", promoteAliasHandler);
 
 module.exports = router;
