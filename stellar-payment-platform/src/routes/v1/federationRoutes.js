@@ -74,7 +74,10 @@ router.get(
 
         const cached = await federationLookupCached(cacheKey, async () => {
           const row = await prisma.user.findFirst({
-            where: { username: queryName, deletedAt: null },
+            where: {
+              username: { equals: queryName, mode: 'insensitive' },
+              deletedAt: null,
+            },
             select: { username: true, address: true, memoType: true, memo: true },
           });
 

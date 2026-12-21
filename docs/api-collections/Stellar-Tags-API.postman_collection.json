@@ -60,6 +60,14 @@
           "_postman_previewlanguage": "json",
           "header": [{"key": "Content-Type", "value": "application/json"}],
           "body": "{\n  \"status\": \"error\",\n  \"message\": \"Invalid Stellar address\"\n}"
+        },
+        {
+          "name": "409 Conflict",
+          "status": "Conflict",
+          "code": 409,
+          "_postman_previewlanguage": "json",
+          "header": [{"key": "Content-Type", "value": "application/json"}],
+          "body": "{\n  \"status\": \"error\",\n  \"error\": \"CONFLICT\",\n  \"message\": \"Username is already taken. Please choose another.\"\n}"
         }
       ]
     },
@@ -81,7 +89,24 @@
         },
         "description": "Looks up a user's details by their Stellar address or name."
       },
-      "response": []
+      "response": [
+        {
+          "name": "200 OK",
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "json",
+          "header": [{"key": "Content-Type", "value": "application/json"}],
+          "body": "{\n  \"status\": \"success\",\n  \"data\": {\n    \"username\": \"testuser\",\n    \"address\": \"GAE2S2XKT6H2A4ZJ6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4\"\n  }\n}"
+        },
+        {
+          "name": "404 Not Found",
+          "status": "Not Found",
+          "code": 404,
+          "_postman_previewlanguage": "json",
+          "header": [{"key": "Content-Type", "value": "application/json"}],
+          "body": "{\n  \"status\": \"error\",\n  \"error\": \"NOT_FOUND\",\n  \"message\": \"Username not found for this address\"\n}"
+        }
+      ]
     },
     {
       "name": "Export Transactions",
@@ -107,7 +132,32 @@
         },
         "description": "Exports the transaction history for a Stellar address.\n\nResponses:\n- 200 OK: Returns the exported transaction data.\n- 404 NOT_FOUND: The address was not found on Horizon. This typically means the account has never been funded. Error message: \"Account not found on Horizon. The address may not yet be funded.\"\n- 500 INTERNAL_ERROR: An unexpected error occurred while contacting Horizon."
       },
-      "response": []
+      "response": [
+        {
+          "name": "200 OK",
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "json",
+          "header": [{"key": "Content-Type", "value": "application/json"}],
+          "body": "{\n  \"status\": \"success\",\n  \"data\": \"testuser,GAE2S2XKT6H2A4ZJ6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4\"\n}"
+        },
+        {
+          "name": "404 Not Found",
+          "status": "Not Found",
+          "code": 404,
+          "_postman_previewlanguage": "json",
+          "header": [{"key": "Content-Type", "value": "application/json"}],
+          "body": "{\n  \"status\": \"error\",\n  \"error\": \"NOT_FOUND\",\n  \"message\": \"Account not found on Horizon. The address may not yet be funded.\"\n}"
+        },
+        {
+          "name": "500 Internal Error",
+          "status": "Internal Server Error",
+          "code": 500,
+          "_postman_previewlanguage": "json",
+          "header": [{"key": "Content-Type", "value": "application/json"}],
+          "body": "{\n  \"status\": \"error\",\n  \"error\": \"INTERNAL_ERROR\",\n  \"message\": \"An unexpected error occurred while contacting Horizon\"\n}"
+        }
+      ]
     },
     {
       "name": "v2 - Lookup User (API-Version header)",

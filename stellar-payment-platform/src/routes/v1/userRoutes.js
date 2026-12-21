@@ -423,7 +423,10 @@ router.delete(
 
     try {
       const existing = await prisma.user.findFirst({
-        where: { username, deletedAt: null },
+        where: {
+          username: { equals: username, mode: "insensitive" },
+          deletedAt: null,
+        },
       });
 
       if (!existing) {
@@ -497,7 +500,10 @@ router.get(
     }
 
     const owner = await prisma.user.findFirst({
-      where: { username, deletedAt: null },
+      where: {
+        username: { equals: username, mode: "insensitive" },
+        deletedAt: null,
+      },
       select: { username: true, address: true },
     });
 

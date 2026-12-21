@@ -1,7 +1,18 @@
 import { useEffect, useState } from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { z } from 'zod';
 import { API_BASE, apiErrorMessage, walletKit } from './shared'; // <-- 1. Import walletKit instead of Freighter
 
 const USERNAME_REGEX = /^[a-zA-Z0-9]/;
+const registrationSchema = z.object({
+  username: z
+    .string()
+    .trim()
+    .min(3, 'Username must be at least 3 characters.')
+    .regex(/^[a-zA-Z0-9_-]+$/, 'Username may only contain letters, numbers, hyphens, and underscores.')
+    .transform((value) => value.toLowerCase()),
+});
 
 /**
  * @typedef {Object} RegistrationPageProps
@@ -26,7 +37,6 @@ function RegistrationPage({
   onBack,
   onRegistered,
 }) {
-  const [username, setUsername] = useState("");
   const [usernameError, setUsernameError] = useState("");
   const [addressError, setAddressError] = useState("");
   const [memoType, setMemoType] = useState("");
@@ -39,6 +49,16 @@ function RegistrationPage({
   });
   const [isConnecting, setIsConnecting] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const {
+    register,
+    handleSubmit: handleFormSubmit,
+    setError,
+    clearErrors,
+    formState: { errors: formErrors },
+  } = useForm({
+    resolver: zodResolver(registrationSchema),
+    mode: 'onSubmit',
+  });
 
   const walletLabel = userPublicKey
     ? `Connected: ${userPublicKey.substring(0, 5)}...${userPublicKey.substring(51)}`
@@ -103,11 +123,10 @@ function RegistrationPage({
   /**
    * @param {import('react').FormEvent<HTMLFormElement>} event
    */
-  const handleSubmit = async (event) => {
+  const handleSubmit = async (values) => {
     if (isSubmitting) return;
 
-    event.preventDefault();
-    const cleaned = username.trim();
+    const cleaned = values.username.trim();
 
     if (!userPublicKey) {
       setStatusMessage("Connect a wallet before registering.", "error");
@@ -209,6 +228,13 @@ function RegistrationPage({
           "LOBSTR does not support registration signatures. Please click 'Back to dashboard' to skip this step, or connect with Freighter.",
           "error"
         );
+      } else if (
+        /reject|cancel|timed out/i.test(message)
+      ) {
+        setStatusMessage(
+          "Transaction signing was cancelled or failed — no transaction was submitted.",
+          "error",
+        );
       } else {
         // Handle all other normal errors
         setStatusMessage(message || "Signature request cancelled.", "error");
@@ -250,6 +276,9 @@ function RegistrationPage({
               });
               if (fieldErrors.username || fieldErrors.address) {
                 setUsernameError(fieldErrors.username);
+                if (fieldErrors.username) {
+                  setError('username', { type: 'server', message: fieldErrors.username });
+                }
                 setAddressError(fieldErrors.address);
                 setStatusMessage("", "neutral");
                 return null;
@@ -258,6 +287,7 @@ function RegistrationPage({
 
             if (response.status === 409) {
               setUsernameError("Username already taken");
+              setError('username', { type: 'server', message: 'Username already taken' });
               setStatusMessage("", "neutral");
               return null;
             }
@@ -326,20 +356,27 @@ function RegistrationPage({
       </section>
 
       <section className="form-panel">
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleFormSubmit(handleSubmit)}>
           <label className="field">
             <span>Username</span>
             <input
               type="text"
-              value={username}
-              onChange={(event) => {
-                setUsername(event.target.value);
-                if (usernameError) setUsernameError("");
-              }}
+              {...register('username', {
+                onChange: () => {
+                  setUsernameError("");
+                  clearErrors('username');
+                },
+              })}
               placeholder="stellar-fan"
               autoComplete="off"
+              aria-invalid={Boolean(formErrors.username || usernameError)}
+              aria-describedby={formErrors.username || usernameError ? 'username-error' : undefined}
             />
-            {usernameError && <small className="field-error">{usernameError}</small>}
+            {(formErrors.username || usernameError) && (
+              <small id="username-error" className="field-error">
+                {formErrors.username?.message || usernameError}
+              </small>
+            )}
           </label>
 
           <label className="field">
@@ -349,8 +386,10 @@ function RegistrationPage({
               value={userPublicKey || ""}
               readOnly
               placeholder="Connect a wallet"
+              aria-invalid={Boolean(addressError)}
+              aria-describedby={addressError ? 'address-error' : undefined}
             />
-            {addressError && <small className="field-error">{addressError}</small>}
+            {addressError && <small id="address-error" className="field-error">{addressError}</small>}
           </label>
 
           <label className="field">

@@ -1,4 +1,6 @@
 const cron = require('node-cron');
+const path = require('node:path');
+const { Worker } = require('node:worker_threads');
 const { logger } = require('./logger');
 
 /**
@@ -92,6 +94,10 @@ function scheduleCleanupJob(prisma) {
   cron.schedule('0 0 * * 0', async () => {
     logger.info('[cleanup-cron] Starting stale-account sweep…');
     try {
+      if (process.env.NODE_ENV !== 'test') {
+        await startCleanupWorker();
+        return;
+      }
       const { pruned, flagged, dlqPruned } = await runCleanup(prisma);
       const total = pruned + flagged + dlqPruned;
       logger.info('[cleanup-cron] Sweep complete', { pruned, flagged, dlqPruned, total });
@@ -103,4 +109,35 @@ function scheduleCleanupJob(prisma) {
   logger.info('[cleanup-cron] Weekly cleanup job scheduled (Sundays at midnight).');
 }
 
-module.exports = { scheduleCleanupJob, runCleanup, STALE_THRESHOLD_DAYS };
+function startCleanupWorker() {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(path.join(__dirname, 'cleanup-worker.js'), {
+      execArgv: [],
+    });
+
+    worker.once('message', (message) => {
+      if (message?.type === 'cleanup:complete') {
+        const total = (message.pruned || 0) + (message.flagged || 0) + (message.dlqPruned || 0);
+        logger.info('[cleanup-cron] cleanup:complete', {
+          purgeCount: total,
+          pruned: message.pruned,
+          flagged: message.flagged,
+          dlqPruned: message.dlqPruned,
+        });
+        worker.terminate();
+        resolve(message);
+      } else if (message?.type === 'cleanup:error') {
+        worker.terminate();
+        reject(new Error(message.error));
+      }
+    });
+    worker.once('error', reject);
+  });
+}
+
+module.exports = {
+  scheduleCleanupJob,
+  runCleanup,
+  startCleanupWorker,
+  STALE_THRESHOLD_DAYS,
+};
