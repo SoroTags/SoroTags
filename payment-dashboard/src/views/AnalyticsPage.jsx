@@ -7,11 +7,12 @@ import NetworkBadge from '../NetworkBadge';
 import ScrollToTop from '../ScrollToTop';
 import MobileNav from './MobileNav';
 import AnalyticsDataTable from '../components/AnalyticsDataTable';
+import AnalyticsRangeSelect from '../components/AnalyticsRangeSelect';
+import { useAnalyticsRangePreference } from '../hooks/useAnalyticsRangePreference';
 import {
   ANALYTICS_MAX_PAGES,
   ANALYTICS_PAGE_LIMIT,
   ANALYTICS_REFRESH_MS,
-  ANALYTICS_WINDOW_MS,
   HORIZON_BASE,
   NAV_STORAGE_KEY,
   formatShortAddress,
@@ -62,6 +63,7 @@ function AnalyticsPage({
   /** @type {[string | null, (value: string | null) => void]} */
   const [loadError, setLoadError] = useState(null);
   const [retryCount, setRetryCount] = useState(0);
+  const { rangeId, rangeMs, setRange } = useAnalyticsRangePreference(userPublicKey);
   const {
     menuRef,
     isOpen: isWalletMenuOpen,
@@ -257,7 +259,7 @@ function AnalyticsPage({
 
       const controller = new AbortController();
       currentController = controller;
-      const sinceMs = Date.now() - ANALYTICS_WINDOW_MS;
+      const sinceMs = Date.now() - rangeMs;
 
       try {
         const [routingVolume, avgConfirmation, successRate] = await Promise.all(
@@ -313,7 +315,7 @@ function AnalyticsPage({
       }
       clearInterval(intervalId);
     };
-  }, [retryCount]);
+  }, [retryCount, rangeMs]);
 
   /**
    * @param {number} value
@@ -442,6 +444,8 @@ function AnalyticsPage({
             </div>
           </div>
         </section>
+
+        <AnalyticsRangeSelect value={rangeId} onChange={setRange} />
 
         {loadError && (
           <section className="card reveal" role="alert">
