@@ -6,6 +6,7 @@ import NetworkBadge from '../NetworkBadge';
 // in App.jsx. This file currently renders metrics with plain HTML/CSS only.
 import ScrollToTop from '../ScrollToTop';
 import MobileNav from './MobileNav';
+import AnalyticsDataTable from '../components/AnalyticsDataTable';
 import {
   ANALYTICS_MAX_PAGES,
   ANALYTICS_PAGE_LIMIT,
@@ -488,6 +489,7 @@ function AnalyticsPage({
             </div>
           </section>
         )}
+        <AnalyticsDataTable metrics={analyticsMetrics} loadError={loadError} />
       </main>
       <MobileNav
         active="analytics"
