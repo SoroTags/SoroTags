@@ -11,7 +11,7 @@ const rateLimit = require("express-rate-limit");
 const { RedisStore } = require("rate-limit-redis");
 const { createClient } = require("redis");
 const { prisma, isPrismaConnectionError } = require("./prismaClient");
-const { scheduleCleanupJob } = require("./src/cleanup-cron");
+const { scheduleCleanupJob, stopCleanupWorker } = require("./src/cleanup-cron");
 const { scheduleSoftDeletePurgeJob } = require("./src/soft-delete-purge-cron");
 const { schedulePoolMonitoring } = require("./src/db-pool-monitor");
 const { correlationId } = require("./middleware/correlation");
@@ -382,7 +382,7 @@ app.use(rejectNestedObjects);
 // Enable HTTP response compression for responses exceeding 1KB (1024 bytes)
 app.use(compression({ threshold: 1024 }));
 
-scheduleCleanupJob(prisma);
+scheduleCleanupJob();
 scheduleSoftDeletePurgeJob(prisma);
 const poolMonitor = schedulePoolMonitoring(prisma);
 
@@ -1420,8 +1420,13 @@ const gracefulShutdown = (server, prismaClient, signal, redis = null) => {
     process.exit(1);
   }, SHUTDOWN_TIMEOUT_MS);
 
+  // Let any in-flight cleanup sweep finish (bounded by its own grace period)
+  // before exiting; it runs in a worker thread with its own Prisma client.
+  const cleanupStopped = stopCleanupWorker();
+
   server.close(async () => {
     clearTimeout(timer);
+    await cleanupStopped;
     try {
       await prismaClient.$disconnect();
     } catch (err) {
