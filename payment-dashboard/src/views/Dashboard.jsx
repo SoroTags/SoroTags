@@ -10,6 +10,7 @@ import ScrollToTop from '../ScrollToTop';
 import MobileNav from './MobileNav';
 import RecentAddresses from '../components/RecentAddresses';
 import { useRecentAddresses } from '../useRecentAddresses';
+import PaymentProgressAnnouncer from '../components/PaymentProgressAnnouncer';
 import {
   API_BASE,
   NAV_STORAGE_KEY,
@@ -519,6 +520,8 @@ function Dashboard({
         >
           {isProcessing ? "Processing..." : "Send Payment"}
         </button>
+
+        <PaymentProgressAnnouncer isProcessing={isProcessing} />
 
         {/* The live region is always mounted so screen readers announce the
             result when the message inside it changes. */}
