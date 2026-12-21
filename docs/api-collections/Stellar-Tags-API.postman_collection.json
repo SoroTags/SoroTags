@@ -25,7 +25,16 @@
           "code": 200,
           "_postman_previewlanguage": "json",
           "header": [{"key": "Content-Type", "value": "application/json"}],
-          "body": "{\n  \"status\": \"ok\",\n  \"uptime\": 12345.67\n}"
+          "body": "{\n  \"status\": \"UP\",\n  \"timestamp\": \"2026-12-21T10:00:00.000Z\",\n  \"database\": \"up\",\n  \"redis\": \"up\",\n  \"horizon\": \"up\",\n  \"pool\": {\n    \"status\": \"healthy\",\n    \"waitingQueries\": 0,\n    \"busyConnections\": 2\n  }\n}"
+        },
+        {
+          "name": "503 Service Unavailable",
+          "originalRequest": {"method": "GET", "header": [], "url": {"raw": "{{baseUrl}}/health", "host": ["{{baseUrl}}"], "path": ["health"]}},
+          "status": "Service Unavailable",
+          "code": 503,
+          "_postman_previewlanguage": "json",
+          "header": [{"key": "Content-Type", "value": "application/json"}],
+          "body": "{\n  \"status\": \"DOWN\",\n  \"timestamp\": \"2026-12-21T10:00:00.000Z\",\n  \"database\": \"up\",\n  \"redis\": \"up\",\n  \"horizon\": \"down\",\n  \"pool\": {\n    \"status\": \"healthy\",\n    \"waitingQueries\": 0,\n    \"busyConnections\": 2\n  },\n  \"message\": \"Horizon unavailable\"\n}"
         }
       ]
     },
@@ -36,7 +45,7 @@
         "header": [{"key": "Content-Type", "value": "application/json"}],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"username\": \"testuser\",\n  \"address\": \"GAE2S2XKT6H2A4ZJ6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4\",\n  \"memo_type\": \"text\",\n  \"memo\": \"My Memo\",\n  \"signature\": \"\"\n}",
+          "raw": "{\n  \"username\": \"testuser\",\n  \"address\": \"GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z\",\n  \"memo_type\": \"text\",\n  \"memo\": \"My Memo\",\n  \"signature\": \"\"\n}",
           "options": {"raw": {"language": "json"}}
         },
         "url": {"raw": "{{baseUrl}}/register", "host": ["{{baseUrl}}"], "path": ["register"]},
@@ -44,13 +53,13 @@
       },
       "response": [
         {
-          "name": "200 OK",
+          "name": "201 Created",
           "originalRequest": {"method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}], "url": {"raw": "{{baseUrl}}/register", "host": ["{{baseUrl}}"], "path": ["register"]}},
-          "status": "OK",
-          "code": 200,
+          "status": "Created",
+          "code": 201,
           "_postman_previewlanguage": "json",
           "header": [{"key": "Content-Type", "value": "application/json"}],
-          "body": "{\n  \"status\": \"success\",\n  \"data\": {\n    \"username\": \"testuser\",\n    \"address\": \"GAE2S2XKT6H2A4ZJ6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4\"\n  }\n}"
+          "body": "{\n  \"ok\": true,\n  \"username\": \"testuser\",\n  \"address\": \"GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z\",\n  \"is_primary\": true,\n  \"federation_address\": \"testuser*localhost\",\n  \"memo_type\": \"text\",\n  \"memo\": \"My Memo\"\n}"
         },
         {
           "name": "400 Bad Request",
@@ -59,7 +68,16 @@
           "code": 400,
           "_postman_previewlanguage": "json",
           "header": [{"key": "Content-Type", "value": "application/json"}],
-          "body": "{\n  \"status\": \"error\",\n  \"message\": \"Invalid Stellar address\"\n}"
+          "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"INVALID_INPUT\",\n    \"message\": \"Invalid Stellar address\"\n  },\n  \"correlation_id\": \"6f1c2a3e-9b7d-4e21-8a5f-2d3c4b5a6e7f\"\n}"
+        },
+        {
+          "name": "409 Conflict",
+          "originalRequest": {"method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}], "url": {"raw": "{{baseUrl}}/register", "host": ["{{baseUrl}}"], "path": ["register"]}},
+          "status": "Conflict",
+          "code": 409,
+          "_postman_previewlanguage": "json",
+          "header": [{"key": "Content-Type", "value": "application/json"}],
+          "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"CONFLICT\",\n    \"message\": \"Username is already taken. Please choose another.\"\n  },\n  \"correlation_id\": \"6f1c2a3e-9b7d-4e21-8a5f-2d3c4b5a6e7f\"\n}"
         }
       ]
     },
@@ -69,11 +87,11 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "{{baseUrl}}/lookup?address=GAE2S2XKT6H2A4ZJ6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4&search=test&page=1&limit=10",
+          "raw": "{{baseUrl}}/lookup?address=GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z&search=test&page=1&limit=10",
           "host": ["{{baseUrl}}"],
           "path": ["lookup"],
           "query": [
-            {"key": "address", "value": "GAE2S2XKT6H2A4ZJ6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4", "description": "Search by exact Stellar public key (optional)."},
+            {"key": "address", "value": "GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z", "description": "Search by exact Stellar public key (optional)."},
             {"key": "search", "value": "test", "description": "Search by username or address (optional, paginated)."},
             {"key": "page", "value": "1", "description": "Pagination page number (default: 1)."},
             {"key": "limit", "value": "10", "description": "Results per page (default: 10, max: 100)."}
@@ -81,7 +99,44 @@
         },
         "description": "Looks up a user's details by their Stellar address or name."
       },
-      "response": []
+      "response": [
+        {
+          "name": "200 OK (by address)",
+          "originalRequest": {"method": "GET", "header": [], "url": {"raw": "{{baseUrl}}/lookup?address=GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z&search=test&page=1&limit=10", "host": ["{{baseUrl}}"], "path": ["lookup"]}},
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "json",
+          "header": [{"key": "Content-Type", "value": "application/json"}],
+          "body": "{\n  \"username\": \"testuser\",\n  \"address\": \"GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z\"\n}"
+        },
+        {
+          "name": "200 OK (search)",
+          "originalRequest": {"method": "GET", "header": [], "url": {"raw": "{{baseUrl}}/lookup?search=test&page=1&limit=10", "host": ["{{baseUrl}}"], "path": ["lookup"]}},
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "json",
+          "header": [{"key": "Content-Type", "value": "application/json"}],
+          "body": "{\n  \"data\": [\n    {\n      \"username\": \"testuser\",\n      \"address\": \"GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z\",\n      \"created_at\": \"2026-12-21T10:00:00.000Z\"\n    }\n  ],\n  \"meta\": {\n    \"total\": 1,\n    \"page\": 1,\n    \"limit\": 10,\n    \"totalPages\": 1\n  },\n  \"totalCount\": 1,\n  \"totalPages\": 1,\n  \"currentPage\": 1\n}"
+        },
+        {
+          "name": "400 Bad Request (invalid cursor)",
+          "originalRequest": {"method": "GET", "header": [], "url": {"raw": "{{baseUrl}}/lookup?search=test&cursor=not-a-valid-cursor", "host": ["{{baseUrl}}"], "path": ["lookup"]}},
+          "status": "Bad Request",
+          "code": 400,
+          "_postman_previewlanguage": "json",
+          "header": [{"key": "Content-Type", "value": "application/json"}],
+          "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"INVALID_INPUT\",\n    \"message\": \"Invalid cursor parameter\"\n  },\n  \"correlation_id\": \"6f1c2a3e-9b7d-4e21-8a5f-2d3c4b5a6e7f\"\n}"
+        },
+        {
+          "name": "404 Not Found",
+          "originalRequest": {"method": "GET", "header": [], "url": {"raw": "{{baseUrl}}/lookup?address=GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z", "host": ["{{baseUrl}}"], "path": ["lookup"]}},
+          "status": "Not Found",
+          "code": 404,
+          "_postman_previewlanguage": "json",
+          "header": [{"key": "Content-Type", "value": "application/json"}],
+          "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"NOT_FOUND\",\n    \"message\": \"Username not found for this address\"\n  },\n  \"correlation_id\": \"6f1c2a3e-9b7d-4e21-8a5f-2d3c4b5a6e7f\"\n}"
+        }
+      ]
     },
     {
       "name": "Export Transactions",
@@ -89,7 +144,7 @@
         "method": "GET",
         "header": [],
         "url": {
-          "raw": "{{baseUrl}}/transactions/export?address=GAE2S2XKT6H2A4ZJ6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4",
+          "raw": "{{baseUrl}}/transactions/export?address=GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z",
           "host": [
             "{{baseUrl}}"
           ],
@@ -100,14 +155,55 @@
           "query": [
             {
               "key": "address",
-              "value": "GAE2S2XKT6H2A4ZJ6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4",
+              "value": "GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z",
               "description": "Stellar public key whose transactions should be exported."
             }
           ]
         },
         "description": "Exports the transaction history for a Stellar address.\n\nResponses:\n- 200 OK: Returns the exported transaction data.\n- 404 NOT_FOUND: The address was not found on Horizon. This typically means the account has never been funded. Error message: \"Account not found on Horizon. The address may not yet be funded.\"\n- 500 INTERNAL_ERROR: An unexpected error occurred while contacting Horizon."
       },
-      "response": []
+      "response": [
+        {
+          "name": "200 OK",
+          "originalRequest": {"method": "GET", "header": [], "url": {"raw": "{{baseUrl}}/transactions/export?address=GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z", "host": ["{{baseUrl}}"], "path": ["transactions", "export"]}},
+          "status": "OK",
+          "code": 200,
+          "_postman_previewlanguage": "text",
+          "header": [
+            {"key": "Content-Type", "value": "text/csv; charset=utf-8"},
+            {"key": "Content-Disposition", "value": "attachment; filename=\"transactions-GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z-2026-12-21.csv\""},
+            {"key": "Cache-Control", "value": "no-store"}
+          ],
+          "body": "id,created_at,type,from,to,amount,asset_type,asset_code,asset_issuer,transaction_hash\r\n1234567890,2026-12-21T10:00:00.000Z,payment,GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z,GBRPYHIL2CI3FNQ4BXLFMX55E7ZJFUTFAUE7LLNYJ3ASNYN7DUSDFMCM,10.0000000,native,,,0f8e9d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e\r\n"
+        },
+        {
+          "name": "400 Bad Request",
+          "originalRequest": {"method": "GET", "header": [], "url": {"raw": "{{baseUrl}}/transactions/export?address=GINVALID", "host": ["{{baseUrl}}"], "path": ["transactions", "export"]}},
+          "status": "Bad Request",
+          "code": 400,
+          "_postman_previewlanguage": "json",
+          "header": [{"key": "Content-Type", "value": "application/json"}],
+          "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"INVALID_INPUT\",\n    \"message\": \"Invalid Stellar account\"\n  },\n  \"correlation_id\": \"6f1c2a3e-9b7d-4e21-8a5f-2d3c4b5a6e7f\"\n}"
+        },
+        {
+          "name": "404 Not Found",
+          "originalRequest": {"method": "GET", "header": [], "url": {"raw": "{{baseUrl}}/transactions/export?address=GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z", "host": ["{{baseUrl}}"], "path": ["transactions", "export"]}},
+          "status": "Not Found",
+          "code": 404,
+          "_postman_previewlanguage": "json",
+          "header": [{"key": "Content-Type", "value": "application/json"}],
+          "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"NOT_FOUND\",\n    \"message\": \"Account not found\"\n  },\n  \"correlation_id\": \"6f1c2a3e-9b7d-4e21-8a5f-2d3c4b5a6e7f\"\n}"
+        },
+        {
+          "name": "502 Bad Gateway",
+          "originalRequest": {"method": "GET", "header": [], "url": {"raw": "{{baseUrl}}/transactions/export?address=GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z", "host": ["{{baseUrl}}"], "path": ["transactions", "export"]}},
+          "status": "Bad Gateway",
+          "code": 502,
+          "_postman_previewlanguage": "json",
+          "header": [{"key": "Content-Type", "value": "application/json"}],
+          "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"UPSTREAM_ERROR\",\n    \"message\": \"Failed to fetch transactions from Horizon\"\n  },\n  \"correlation_id\": \"6f1c2a3e-9b7d-4e21-8a5f-2d3c4b5a6e7f\"\n}"
+        }
+      ]
     },
     {
       "name": "v2 - Lookup User (API-Version header)",
@@ -115,11 +211,11 @@
         "method": "GET",
         "header": [{"key": "API-Version", "value": "2", "description": "Selects API v2. Omit to default to v1."}],
         "url": {
-          "raw": "{{baseUrl}}/lookup?address=GAE2S2XKT6H2A4ZJ6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4",
+          "raw": "{{baseUrl}}/lookup?address=GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z",
           "host": ["{{baseUrl}}"],
           "path": ["lookup"],
           "query": [
-            {"key": "address", "value": "GAE2S2XKT6H2A4ZJ6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4", "description": "Search by exact Stellar public key (optional)."}
+            {"key": "address", "value": "GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z", "description": "Search by exact Stellar public key (optional)."}
           ]
         },
         "description": "v2 example: selects API v2 via the `API-Version: 2` header. Responses include the `API-Version` header echoing the resolved version."
@@ -127,7 +223,7 @@
       "response": [
         {
           "name": "200 OK (v2)",
-          "originalRequest": {"method": "GET", "header": [{"key": "API-Version", "value": "2"}], "url": {"raw": "{{baseUrl}}/lookup?address=GAE2S2XKT6H2A4ZJ6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4", "host": ["{{baseUrl}}"], "path": ["lookup"]}},
+          "originalRequest": {"method": "GET", "header": [{"key": "API-Version", "value": "2"}], "url": {"raw": "{{baseUrl}}/lookup?address=GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z", "host": ["{{baseUrl}}"], "path": ["lookup"]}},
           "status": "OK",
           "code": 200,
           "_postman_previewlanguage": "json",
@@ -135,7 +231,19 @@
             {"key": "Content-Type", "value": "application/json"},
             {"key": "API-Version", "value": "2"}
           ],
-          "body": "{\n  \"status\": \"success\",\n  \"data\": {\n    \"username\": \"testuser\",\n    \"address\": \"GAE2S2XKT6H2A4ZJ6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4\"\n  }\n}"
+          "body": "{\n  \"username\": \"testuser\",\n  \"address\": \"GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z\"\n}"
+        },
+        {
+          "name": "404 Not Found (v2)",
+          "originalRequest": {"method": "GET", "header": [{"key": "API-Version", "value": "2"}], "url": {"raw": "{{baseUrl}}/lookup?address=GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z", "host": ["{{baseUrl}}"], "path": ["lookup"]}},
+          "status": "Not Found",
+          "code": 404,
+          "_postman_previewlanguage": "json",
+          "header": [
+            {"key": "Content-Type", "value": "application/json"},
+            {"key": "API-Version", "value": "2"}
+          ],
+          "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"NOT_FOUND\",\n    \"message\": \"Username not found for this address\"\n  },\n  \"correlation_id\": \"6f1c2a3e-9b7d-4e21-8a5f-2d3c4b5a6e7f\"\n}"
         }
       ]
     },
@@ -146,7 +254,7 @@
         "header": [{"key": "Content-Type", "value": "application/json"}],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"username\": \"testuser\",\n  \"address\": \"GAE2S2XKT6H2A4ZJ6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4\",\n  \"memo_type\": \"text\",\n  \"memo\": \"My Memo\",\n  \"signature\": \"\"\n}",
+          "raw": "{\n  \"username\": \"testuser\",\n  \"address\": \"GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z\",\n  \"memo_type\": \"text\",\n  \"memo\": \"My Memo\",\n  \"signature\": \"\"\n}",
           "options": {"raw": {"language": "json"}}
         },
         "url": {"raw": "{{baseUrl}}/v2/register", "host": ["{{baseUrl}}"], "path": ["v2", "register"]},
@@ -154,16 +262,40 @@
       },
       "response": [
         {
-          "name": "200 OK (v2)",
+          "name": "201 Created (v2)",
           "originalRequest": {"method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}], "url": {"raw": "{{baseUrl}}/v2/register", "host": ["{{baseUrl}}"], "path": ["v2", "register"]}},
-          "status": "OK",
-          "code": 200,
+          "status": "Created",
+          "code": 201,
           "_postman_previewlanguage": "json",
           "header": [
             {"key": "Content-Type", "value": "application/json"},
             {"key": "API-Version", "value": "2"}
           ],
-          "body": "{\n  \"status\": \"success\",\n  \"data\": {\n    \"username\": \"testuser\",\n    \"address\": \"GAE2S2XKT6H2A4ZJ6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4\"\n  }\n}"
+          "body": "{\n  \"ok\": true,\n  \"username\": \"testuser\",\n  \"address\": \"GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z\",\n  \"is_primary\": true,\n  \"federation_address\": \"testuser*localhost\",\n  \"memo_type\": \"text\",\n  \"memo\": \"My Memo\"\n}"
+        },
+        {
+          "name": "400 Bad Request (v2)",
+          "originalRequest": {"method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}], "url": {"raw": "{{baseUrl}}/v2/register", "host": ["{{baseUrl}}"], "path": ["v2", "register"]}},
+          "status": "Bad Request",
+          "code": 400,
+          "_postman_previewlanguage": "json",
+          "header": [
+            {"key": "Content-Type", "value": "application/json"},
+            {"key": "API-Version", "value": "2"}
+          ],
+          "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"INVALID_INPUT\",\n    \"message\": \"Invalid Stellar address\"\n  },\n  \"correlation_id\": \"6f1c2a3e-9b7d-4e21-8a5f-2d3c4b5a6e7f\"\n}"
+        },
+        {
+          "name": "409 Conflict (v2)",
+          "originalRequest": {"method": "POST", "header": [{"key": "Content-Type", "value": "application/json"}], "url": {"raw": "{{baseUrl}}/v2/register", "host": ["{{baseUrl}}"], "path": ["v2", "register"]}},
+          "status": "Conflict",
+          "code": 409,
+          "_postman_previewlanguage": "json",
+          "header": [
+            {"key": "Content-Type", "value": "application/json"},
+            {"key": "API-Version", "value": "2"}
+          ],
+          "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"CONFLICT\",\n    \"message\": \"Username is already taken. Please choose another.\"\n  },\n  \"correlation_id\": \"6f1c2a3e-9b7d-4e21-8a5f-2d3c4b5a6e7f\"\n}"
         }
       ]
     },
@@ -173,11 +305,11 @@
         "method": "GET",
         "header": [{"key": "API-Version", "value": "1", "description": "Explicitly selects API v1 (deprecated)."}],
         "url": {
-          "raw": "{{baseUrl}}/v1/lookup?address=GAE2S2XKT6H2A4ZJ6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4",
+          "raw": "{{baseUrl}}/v1/lookup?address=GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z",
           "host": ["{{baseUrl}}"],
           "path": ["v1", "lookup"],
           "query": [
-            {"key": "address", "value": "GAE2S2XKT6H2A4ZJ6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4", "description": "Search by exact Stellar public key (optional)."}
+            {"key": "address", "value": "GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z", "description": "Search by exact Stellar public key (optional)."}
           ]
         },
         "description": "v1 example (deprecated). Responses include `Deprecation` and `Sunset` headers indicating the planned v1 end-of-life date. Migrate to v2."
@@ -185,7 +317,7 @@
       "response": [
         {
           "name": "200 OK (v1, deprecated)",
-          "originalRequest": {"method": "GET", "header": [{"key": "API-Version", "value": "1"}], "url": {"raw": "{{baseUrl}}/v1/lookup?address=GAE2S2XKT6H2A4ZJ6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4", "host": ["{{baseUrl}}"], "path": ["v1", "lookup"]}},
+          "originalRequest": {"method": "GET", "header": [{"key": "API-Version", "value": "1"}], "url": {"raw": "{{baseUrl}}/v1/lookup?address=GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z", "host": ["{{baseUrl}}"], "path": ["v1", "lookup"]}},
           "status": "OK",
           "code": 200,
           "_postman_previewlanguage": "json",
@@ -195,7 +327,21 @@
             {"key": "Deprecation", "value": "true"},
             {"key": "Sunset", "value": "Wed, 31 Dec 2025 23:59:59 GMT"}
           ],
-          "body": "{\n  \"status\": \"success\",\n  \"data\": {\n    \"username\": \"testuser\",\n    \"address\": \"GAE2S2XKT6H2A4ZJ6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4D6K4\"\n  }\n}"
+          "body": "{\n  \"username\": \"testuser\",\n  \"address\": \"GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z\"\n}"
+        },
+        {
+          "name": "404 Not Found (v1, deprecated)",
+          "originalRequest": {"method": "GET", "header": [{"key": "API-Version", "value": "1"}], "url": {"raw": "{{baseUrl}}/v1/lookup?address=GDZST3XVCDTUJ76ZAV2HA72KYQM3DGLLFVDNNZ6XTQCR3BQFGMQ25E4Z", "host": ["{{baseUrl}}"], "path": ["v1", "lookup"]}},
+          "status": "Not Found",
+          "code": 404,
+          "_postman_previewlanguage": "json",
+          "header": [
+            {"key": "Content-Type", "value": "application/json"},
+            {"key": "API-Version", "value": "1"},
+            {"key": "Deprecation", "value": "true"},
+            {"key": "Sunset", "value": "Wed, 31 Dec 2025 23:59:59 GMT"}
+          ],
+          "body": "{\n  \"success\": false,\n  \"error\": {\n    \"code\": \"NOT_FOUND\",\n    \"message\": \"Username not found for this address\"\n  },\n  \"correlation_id\": \"6f1c2a3e-9b7d-4e21-8a5f-2d3c4b5a6e7f\"\n}"
         }
       ]
     }

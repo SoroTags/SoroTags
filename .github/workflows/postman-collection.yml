@@ -1,0 +1,46 @@
+name: Postman Collection
+
+on:
+  pull_request:
+    paths:
+      - 'docs/api-collections/**'
+      - 'stellar-payment-platform/**'
+      - 'docker-compose.yml'
+      - '.github/workflows/postman-collection.yml'
+
+jobs:
+  newman:
+    name: Run Postman collection with newman
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Start dev stack
+        run: docker compose --profile dev up -d --build
+
+      - name: Wait for backend to be ready
+        run: |
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:5000/version > /dev/null; then
+              echo "Backend is ready"
+              exit 0
+            fi
+            echo "Waiting for backend... ($i/60)"
+            sleep 5
+          done
+          echo "Timed out waiting for backend" >&2
+          docker compose --profile dev logs
+          exit 1
+
+      - name: Run collection with newman
+        run: npx --yes newman@6 run docs/api-collections/Stellar-Tags-API.postman_collection.json
+
+      - name: Dump dev stack logs on failure
+        if: failure()
+        run: docker compose --profile dev logs
+
+      - name: Stop dev stack
+        if: always()
+        run: docker compose --profile dev down -v
