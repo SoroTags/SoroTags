@@ -8,25 +8,29 @@ const { verifyEmailBodySchema, verifyEmailConfirmBodySchema } = require('../../s
 const { asyncHandler } = require('../../middleware/asyncHandler');
 const { signToken } = require('../../utils/jwt');
 const {
-  createChallengeStore,
-  issueWalletChallenge,
-  verifyWalletChallenge,
-} = require('../../services/walletAuthService');
+  createNetworkChallengeStore,
+  issueNetworkBoundChallenge,
+  verifyNetworkBoundChallenge,
+} = require('../../services/walletNetworkChallengeService');
 
 const walletChallengeBodySchema = z.object({
   address: z.string().trim().min(1, 'Stellar wallet address is required').max(128),
+  network: z.string().trim().min(1).max(32).optional(),
+  networkPassphrase: z.string().trim().min(1).max(256).optional(),
 });
 
 const walletVerifyBodySchema = z.object({
   address: z.string().trim().min(1).max(128),
   nonce: z.string().trim().min(16).max(128),
   signature: z.string().trim().min(1).max(512),
+  network: z.string().trim().min(1).max(32).optional(),
+  networkPassphrase: z.string().trim().min(1).max(256).optional(),
 });
 
 module.exports = (redisClient) => {
   const router = express.Router();
   const { logger } = require('../../logger');
-  const walletChallengeStore = createChallengeStore(redisClient);
+  const walletChallengeStore = createNetworkChallengeStore(redisClient);
 
   const makeKey = (email) => `email_verification:${email.toLowerCase()}`;
 
@@ -127,18 +131,22 @@ router.post('/verify-email/confirm', requireRedis, requireJson, validateSchema({
    *   post:
    *     tags:
    *       - v1
-   *     summary: Issue a wallet-signature authentication challenge
+   *     summary: Issue a wallet authentication challenge bound to the configured Stellar network
    *     responses:
    *       200:
-   *         description: Challenge issued
+   *         description: Network-bound challenge issued
+   *       409:
+   *         description: Requested Stellar network does not match server configuration
    */
   router.post(
     '/wallet/challenge',
     requireJson,
     validateSchema({ body: walletChallengeBodySchema }),
     asyncHandler(async (req, res) => {
-      const challenge = await issueWalletChallenge({
+      const challenge = await issueNetworkBoundChallenge({
         address: req.body.address,
+        requestedNetwork: req.body.network,
+        requestedNetworkPassphrase: req.body.networkPassphrase,
         store: walletChallengeStore,
       });
       return res.status(200).json({ ok: true, data: challenge });
@@ -151,22 +159,24 @@ router.post('/verify-email/confirm', requireRedis, requireJson, validateSchema({
    *   post:
    *     tags:
    *       - v1
-   *     summary: Verify a signed wallet challenge and issue a session token
+   *     summary: Verify a signed wallet challenge bound to the configured Stellar network
    *     responses:
    *       200:
-   *         description: Wallet authenticated
+   *         description: Network-bound wallet challenge verified
    *       401:
-   *         description: Invalid signature or expired challenge
+   *         description: Cross-network mismatch, expired challenge, or invalid signature
    */
   router.post(
     '/wallet/verify',
     requireJson,
     validateSchema({ body: walletVerifyBodySchema }),
     asyncHandler(async (req, res) => {
-      const result = await verifyWalletChallenge({
+      const result = await verifyNetworkBoundChallenge({
         address: req.body.address,
         nonce: req.body.nonce,
         signature: req.body.signature,
+        requestedNetwork: req.body.network,
+        requestedNetworkPassphrase: req.body.networkPassphrase,
         store: walletChallengeStore,
       });
       return res.status(200).json({ ok: true, ...result });
