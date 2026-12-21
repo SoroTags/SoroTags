@@ -170,6 +170,41 @@ describe('POST /api/v1/register — is_primary field (issue #76)', () => {
     );
   });
 
+  it('stores a mixed-case username in lowercase', async () => {
+    const res = await request(app)
+      .post('/api/v1/register')
+      .set('Content-Type', 'application/json')
+      .send(makeRegisterPayload({ username: 'Alice123' }));
+
+    expect(res.status).toBe(201);
+    expect(mockCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ username: 'alice123*localhost' }),
+      }),
+    );
+  });
+
+  it('returns 409 when a differently-cased username is already registered', async () => {
+    mockCount.mockResolvedValue(0);
+    mockCreate
+      .mockResolvedValueOnce({ username: 'alice123*localhost', address: VALID_ADDRESS, isPrimary: true })
+      .mockRejectedValueOnce(Object.assign(new Error('Unique constraint failed'), { code: 'P2002' }));
+
+    const first = await request(app)
+      .post('/api/v1/register')
+      .set('Content-Type', 'application/json')
+      .send(makeRegisterPayload({ username: 'Alice123' }));
+    const second = await request(app)
+      .post('/api/v1/register')
+      .set('Content-Type', 'application/json')
+      .send(makeRegisterPayload({ username: 'alice123' }));
+
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(409);
+    expect(second.body.error.code).toBe('CONFLICT');
+    expect(mockCreate.mock.calls[1][0].data.username).toBe('alice123*localhost');
+  });
+
   // ── Acceptance criterion 2 ──
   it('returns is_primary: false for the second username registered to the same address', async () => {
     // Address already has one username registered
