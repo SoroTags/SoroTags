@@ -5,14 +5,17 @@ const { ApiError } = require('../errors');
 /**
  * Valid state transitions for a payment intent.
  *
- * Terminal states (COMPLETED, FAILED, CANCELLED) have no outgoing transitions.
+ * Terminal states (COMPLETED, FAILED, CANCELLED, EXPIRED) have no outgoing
+ * transitions. EXPIRED is reached only from PENDING, by the stale-intent
+ * expiry sweep (see services/paymentIntentExpiry.js).
  */
 const VALID_TRANSITIONS = Object.freeze({
-  PENDING: Object.freeze(['PROCESSING', 'CANCELLED']),
+  PENDING: Object.freeze(['PROCESSING', 'CANCELLED', 'EXPIRED']),
   PROCESSING: Object.freeze(['COMPLETED', 'FAILED']),
   COMPLETED: Object.freeze([]),
   FAILED: Object.freeze([]),
   CANCELLED: Object.freeze([]),
+  EXPIRED: Object.freeze([]),
 });
 
 const ALL_STATUSES = Object.freeze(Object.keys(VALID_TRANSITIONS));
