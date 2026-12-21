@@ -132,6 +132,36 @@ describe('RegistrationPage – signing-failure path', () => {
     expect(submitBtn.disabled).toBe(false);
   });
 
+  it('shows a duplicate-username 409 inline under the username field', async () => {
+    const lookupResponse = { ok: false, status: 404, text: async () => '' };
+    const registerResponse = {
+      ok: false,
+      status: 409,
+      json: async () => ({
+        success: false,
+        error: { code: 'CONFLICT', message: 'Username is already taken. Please choose another.' },
+      }),
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url) => Promise.resolve(String(url).includes('/register') ? registerResponse : lookupResponse)),
+    );
+
+    mockSignBlob.mockResolvedValue('c2lnbmF0dXJl');
+
+    renderPage();
+    submitRegistration();
+
+    await waitFor(() =>
+      expect(screen.queryByText('Username is already taken. Please choose another.')).not.toBeNull(),
+    );
+
+    const input = screen.getByPlaceholderText('stellar-fan');
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(input.getAttribute('aria-describedby')).toBe('username-error');
+    expect(document.querySelector('.status')).toBeNull();
+  });
+
   it('does NOT submit the registration fetch when signing fails', async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 404, text: async () => '' });
     vi.stubGlobal('fetch', fetchMock);
