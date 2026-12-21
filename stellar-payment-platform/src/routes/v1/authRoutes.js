@@ -8,10 +8,10 @@ const { verifyEmailBodySchema, verifyEmailConfirmBodySchema } = require('../../s
 const { asyncHandler } = require('../../middleware/asyncHandler');
 const { signToken } = require('../../utils/jwt');
 const {
-  createChallengeStore,
-  issueWalletChallenge,
-  verifyWalletChallenge,
-} = require('../../services/walletAuthService');
+  createSingleUseChallengeStore,
+  issueSingleUseChallenge,
+  verifyAndConsumeChallenge,
+} = require('../../services/walletChallengeLifecycle');
 
 const walletChallengeBodySchema = z.object({
   address: z.string().trim().min(1, 'Stellar wallet address is required').max(128),
@@ -26,7 +26,7 @@ const walletVerifyBodySchema = z.object({
 module.exports = (redisClient) => {
   const router = express.Router();
   const { logger } = require('../../logger');
-  const walletChallengeStore = createChallengeStore(redisClient);
+  const walletChallengeStore = createSingleUseChallengeStore(redisClient);
 
   const makeKey = (email) => `email_verification:${email.toLowerCase()}`;
 
@@ -127,7 +127,7 @@ router.post('/verify-email/confirm', requireRedis, requireJson, validateSchema({
    *   post:
    *     tags:
    *       - v1
-   *     summary: Issue a wallet-signature authentication challenge
+   *     summary: Issue a single-use, time-limited wallet authentication challenge
    *     responses:
    *       200:
    *         description: Challenge issued
@@ -137,7 +137,7 @@ router.post('/verify-email/confirm', requireRedis, requireJson, validateSchema({
     requireJson,
     validateSchema({ body: walletChallengeBodySchema }),
     asyncHandler(async (req, res) => {
-      const challenge = await issueWalletChallenge({
+      const challenge = await issueSingleUseChallenge({
         address: req.body.address,
         store: walletChallengeStore,
       });
@@ -151,19 +151,19 @@ router.post('/verify-email/confirm', requireRedis, requireJson, validateSchema({
    *   post:
    *     tags:
    *       - v1
-   *     summary: Verify a signed wallet challenge and issue a session token
+   *     summary: Atomically consume and verify a single-use wallet challenge
    *     responses:
    *       200:
-   *         description: Wallet authenticated
+   *         description: Challenge verified and consumed
    *       401:
-   *         description: Invalid signature or expired challenge
+   *         description: Challenge replayed, expired, or signature invalid
    */
   router.post(
     '/wallet/verify',
     requireJson,
     validateSchema({ body: walletVerifyBodySchema }),
     asyncHandler(async (req, res) => {
-      const result = await verifyWalletChallenge({
+      const result = await verifyAndConsumeChallenge({
         address: req.body.address,
         nonce: req.body.nonce,
         signature: req.body.signature,
