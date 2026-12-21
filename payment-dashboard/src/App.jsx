@@ -5,6 +5,7 @@ import logger from "./logger";
 import LoadingSpinner from './components/LoadingSpinner';
 import Dialog from './components/Dialog';
 import WalletModal from './components/WalletModal';
+import ServiceDegradedBanner from './components/ServiceDegradedBanner';
 import { HORIZON_BASE, API_BASE, walletKit } from './views/shared';
 
 const Dashboard = lazy(() => import('./views/Dashboard.jsx'));
@@ -598,6 +599,7 @@ const [activeView, setActiveView] = useState('dashboard')
         />
       </Suspense>
       <Toaster position="bottom-right" />
+      <ServiceDegradedBanner />
       {dialogs}
     </>
   );
