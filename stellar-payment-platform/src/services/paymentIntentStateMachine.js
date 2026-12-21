@@ -8,12 +8,92 @@ const { ApiError } = require('../errors');
  * Terminal states (COMPLETED, FAILED, CANCELLED) have no outgoing transitions.
  */
 const VALID_TRANSITIONS = Object.freeze({
-  PENDING: Object.freeze(['PROCESSING', 'CANCELLED']),
+  PENDING: Object.freeze(['PROCESSING', 'CANCELLED', 'EXPIRED']),
   PROCESSING: Object.freeze(['COMPLETED', 'FAILED']),
   COMPLETED: Object.freeze([]),
   FAILED: Object.freeze([]),
   CANCELLED: Object.freeze([]),
+  EXPIRED: Object.freeze([]),
 });
+
+const DEFAULT_PAYMENT_INTENT_TTL_MS = 15 * 60 * 1000; // 15 minutes
+
+/**
+ * Resolves the configured payment intent lifetime in milliseconds from
+ * PAYMENT_INTENT_TTL_MS or PAYMENT_INTENT_TTL_SECONDS (falling back to 15m).
+ *
+ * @param {object} [env]
+ * @returns {number}
+ */
+function resolvePaymentIntentTtlMs(env = process.env) {
+  if (env && env.PAYMENT_INTENT_TTL_MS !== undefined && env.PAYMENT_INTENT_TTL_MS !== '') {
+    const parsedMs = Number(env.PAYMENT_INTENT_TTL_MS);
+    if (Number.isFinite(parsedMs) && parsedMs > 0) {
+      return Math.floor(parsedMs);
+    }
+  }
+  if (env && env.PAYMENT_INTENT_TTL_SECONDS !== undefined && env.PAYMENT_INTENT_TTL_SECONDS !== '') {
+    const parsedSec = Number(env.PAYMENT_INTENT_TTL_SECONDS);
+    if (Number.isFinite(parsedSec) && parsedSec > 0) {
+      return Math.floor(parsedSec * 1000);
+    }
+  }
+  return DEFAULT_PAYMENT_INTENT_TTL_MS;
+}
+
+/**
+ * Returns true when a pending payment intent has exceeded the configured lifetime.
+ *
+ * @param {object} intent
+ * @param {object} [options]
+ * @param {number} [options.ttlMs]
+ * @param {Date} [options.now]
+ * @returns {boolean}
+ */
+function isPaymentIntentStale(intent, { ttlMs = resolvePaymentIntentTtlMs(), now = new Date() } = {}) {
+  if (!intent || typeof intent.status !== 'string') return false;
+  if (intent.status.trim().toUpperCase() !== 'PENDING') return false;
+  const createdMs = intent.createdAt instanceof Date ? intent.createdAt.getTime() : Date.parse(intent.createdAt);
+  if (Number.isNaN(createdMs)) return false;
+  return now.getTime() - createdMs >= ttlMs;
+}
+
+/**
+ * Atomically expires all pending payment intents older than `ttlMs`.
+ *
+ * Uses a single guarded `updateMany` restricted to pending statuses so active
+ * (`PROCESSING`) or terminal (`COMPLETED`, `FAILED`, `CANCELLED`, `EXPIRED`)
+ * records are never modified.
+ *
+ * @param {object} prisma
+ * @param {object} [options]
+ * @param {number} [options.ttlMs]
+ * @param {Date} [options.now]
+ * @returns {Promise<{ expiredCount: number, ttlMs: number, cutoff: string }>}
+ */
+async function expireStalePaymentIntents(prisma, { ttlMs, now = new Date() } = {}) {
+  const effectiveTtlMs =
+    ttlMs !== undefined && Number.isFinite(ttlMs) && ttlMs > 0
+      ? Math.floor(ttlMs)
+      : resolvePaymentIntentTtlMs();
+  const cutoffDate = new Date(now.getTime() - effectiveTtlMs);
+
+  const result = await prisma.paymentIntent.updateMany({
+    where: {
+      status: { in: ['PENDING', 'pending'] },
+      createdAt: { lte: cutoffDate },
+    },
+    data: {
+      status: 'EXPIRED',
+    },
+  });
+
+  return {
+    expiredCount: result && typeof result.count === 'number' ? result.count : 0,
+    ttlMs: effectiveTtlMs,
+    cutoff: cutoffDate.toISOString(),
+  };
+}
 
 const ALL_STATUSES = Object.freeze(Object.keys(VALID_TRANSITIONS));
 const CANCELLABLE_STATUSES = Object.freeze(['PENDING']);
@@ -242,6 +322,10 @@ module.exports = {
   CANCELLABLE_STATUSES,
   normalizeStatus,
   isCancellableStatus,
+  DEFAULT_PAYMENT_INTENT_TTL_MS,
+  resolvePaymentIntentTtlMs,
+  isPaymentIntentStale,
+  expireStalePaymentIntents,
   isValidTransition,
   assertValidTransition,
   buildGuardedWhere,

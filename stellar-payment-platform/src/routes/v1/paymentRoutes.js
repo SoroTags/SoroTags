@@ -11,6 +11,7 @@ const { idempotencyMiddleware } = require('../../../middleware/idempotency');
 const {
   updatePaymentIntentStatus,
   cancelPaymentIntent,
+  expireStalePaymentIntents,
 } = require('../../services/paymentIntentStateMachine');
 
 const cancelPaymentIntentParamsSchema = z.object({
@@ -20,6 +21,12 @@ const cancelPaymentIntentParamsSchema = z.object({
 const cancelPaymentIntentBodySchema = z
   .object({
     reason: z.string().trim().min(1).max(500).optional(),
+  })
+  .optional();
+
+const expireStaleIntentsBodySchema = z
+  .object({
+    ttlMs: z.number().int().positive().max(30 * 24 * 60 * 60 * 1000).optional(),
   })
   .optional();
 
@@ -203,6 +210,27 @@ module.exports = (redisClient) => {
       body: cancelPaymentIntentBodySchema,
     }),
     cancelHandler,
+  );
+
+  /**
+   * @openapi
+   * /payments/expire-stale:
+   *   post:
+   *     tags:
+   *       - v1
+   *     summary: Expire stale pending payment intents past the configured lifetime
+   *     responses:
+   *       200:
+   *         description: Expiration sweep summary
+   */
+  router.post(
+    '/payments/expire-stale',
+    validateSchema({ body: expireStaleIntentsBodySchema }),
+    asyncHandler(async (req, res) => {
+      const ttlMs = req.body && typeof req.body === 'object' ? req.body.ttlMs : undefined;
+      const summary = await expireStalePaymentIntents(prisma, { ttlMs });
+      return res.status(200).json({ ok: true, data: summary });
+    }),
   );
 
   return router;
