@@ -324,7 +324,53 @@ const assertSafeWebhookUrl = async (rawUrl, { lookup = dns.promises.lookup } = {
   }
 };
 
-const sendWebhook = async (url, payload, secret) => {
+// Headers that are owned by the delivery pipeline and must never be
+// overridden by per-webhook custom headers.
+const RESERVED_WEBHOOK_HEADERS = new Set([
+  'content-type',
+  'x-signature',
+  'x-webhook-signature',
+  'x-webhook-timestamp',
+  'deprecation',
+]);
+
+const HEADER_NAME_PATTERN = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/;
+
+/**
+ * Normalize and sanitize per-webhook custom headers.
+ *
+ * Accepts a plain object (or a JSON string, as stored in the DB) and returns a
+ * plain object of safe header name/value pairs. Reserved headers
+ * (`Content-Type`, `X-Signature`, ...) and any malformed names/values are
+ * dropped so they can never override the delivery pipeline's own headers.
+ */
+const sanitizeCustomHeaders = (rawHeaders) => {
+  let source = rawHeaders;
+  if (typeof source === 'string') {
+    try {
+      source = JSON.parse(source);
+    } catch (error) {
+      return {};
+    }
+  }
+  if (!source || typeof source !== 'object' || Array.isArray(source)) {
+    return {};
+  }
+
+  const sanitized = {};
+  for (const [name, value] of Object.entries(source)) {
+    if (typeof name !== 'string' || !HEADER_NAME_PATTERN.test(name)) continue;
+    if (RESERVED_WEBHOOK_HEADERS.has(name.toLowerCase())) continue;
+    if (value === null || value === undefined) continue;
+    const stringValue = typeof value === 'string' ? value : String(value);
+    // Reject CR/LF and other control characters to prevent header injection.
+    if (/[\r\n\u0000-\u001f\u007f]/.test(stringValue)) continue;
+    sanitized[name] = stringValue;
+  }
+  return sanitized;
+};
+
+const sendWebhook = async (url, payload, secret, customHeaders) => {
   // ── SSRF guard ─────────────────────────────────────────────────────────────
   // Reject non-HTTPS schemes and private/loopback IP targets before opening
   // any connection, so the worker cannot be used as an SSRF proxy.
@@ -350,6 +396,9 @@ const sendWebhook = async (url, payload, secret) => {
     const response = await fetch(url, {
       method: 'POST',
       headers: {
+        // Per-webhook custom headers are merged first so the pipeline-owned
+        // headers below always win.
+        ...sanitizeCustomHeaders(customHeaders),
         'Content-Type': 'application/json',
         // Canonical signature header — always sent.
         'X-Webhook-Signature': signature,
