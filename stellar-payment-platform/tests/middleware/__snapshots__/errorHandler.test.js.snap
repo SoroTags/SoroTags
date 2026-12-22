@@ -16,6 +16,13 @@ exports[`errors module captures the complete public error response contract 1`] 
     },
     "success": false,
   },
+  "GATEWAY_TIMEOUT": {
+    "error": {
+      "code": "GATEWAY_TIMEOUT",
+      "message": "message",
+    },
+    "success": false,
+  },
   "INTERNAL_ERROR": {
     "error": {
       "code": "INTERNAL_ERROR",
