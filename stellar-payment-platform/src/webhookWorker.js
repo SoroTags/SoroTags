@@ -324,7 +324,7 @@ const assertSafeWebhookUrl = async (rawUrl, { lookup = dns.promises.lookup } = {
   }
 };
 
-const sendWebhook = async (url, payload, secret) => {
+const sendWebhookWithDetails = async (url, payload, secret) => {
   // ── SSRF guard ─────────────────────────────────────────────────────────────
   // Reject non-HTTPS schemes and private/loopback IP targets before opening
   // any connection, so the worker cannot be used as an SSRF proxy.
@@ -343,6 +343,7 @@ const sendWebhook = async (url, payload, secret) => {
   const rawBody = JSON.stringify(payload);
   const timestamp = Math.floor(Date.now() / 1000).toString();
   const signature = computeSignature(secret, timestamp, rawBody);
+  const startedAt = Date.now();
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), WEBHOOK_TIMEOUT_MS);
@@ -366,17 +367,32 @@ const sendWebhook = async (url, payload, secret) => {
       redirect: 'manual',
     });
     if (!response.ok) {
+      const durationMs = Date.now() - startedAt;
       throw Object.assign(
         new Error(`Webhook responded with HTTP ${response.status}`),
         {
+          status: response.status,
+          durationMs,
           retryable: [429, 500, 502, 503, 504].includes(response.status),
         },
       );
     }
-    return { ok: true };
+    const durationMs = Date.now() - startedAt;
+    return {
+      ok: true,
+      status: response.status,
+      timestamp,
+      signature,
+      durationMs,
+    };
   } finally {
     clearTimeout(timeoutId);
   }
+};
+
+const sendWebhook = async (url, payload, secret) => {
+  await sendWebhookWithDetails(url, payload, secret);
+  return { ok: true };
 };
 
 const markWebhookSuccess = async (prisma, poolRunFn, webhookId, now) => {
@@ -965,6 +981,7 @@ module.exports = {
   processWebhookJob,
   applyWebhookPaymentIntentStatus,
   sendWebhook,
+  sendWebhookWithDetails,
   computeSignature,
   detectSsrfTarget,
   assertSafeWebhookUrl,

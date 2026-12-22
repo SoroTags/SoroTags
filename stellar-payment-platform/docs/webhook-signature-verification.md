@@ -78,3 +78,21 @@ function verifyWebhook(rawBody, headers, secret) {
 - [ ] Ensure the raw request body is used for HMAC computation.
 - [ ] Use constant-time comparison for signature checks.
 - [ ] Remove any code paths that skip verification when the canonical header is missing.
+
+## Signed Test Delivery (`POST /v1/webhooks/:id/test`)
+
+Authenticated webhook owners can trigger an on-demand signed test delivery to verify endpoint reachability and HMAC verification without creating or mutating any payment records:
+
+```http
+POST /v1/webhooks/{id}/test
+Content-Type: application/json
+```
+
+- The platform signs a synthetic `webhook.test` event (`test: true`) using the endpoint's stored signing secret and the same delivery pipeline (`X-Webhook-Signature`, `X-Stellar-Tags-Signature`, `X-Webhook-Timestamp`, SSRF validation, and timeout) as live payment webhooks.
+- The signature is computed as `HMAC-SHA256(secret, "${X-Webhook-Timestamp}.${rawBody}")`.
+- Responses:
+  - `200 OK`: the endpoint acknowledged the signed test delivery with a 2xx status.
+  - `400 Bad Request`: the webhook URL failed SSRF safety validation (`SSRF_BLOCKED`).
+  - `404 Not Found`: the webhook does not exist or is not owned by the authenticated caller.
+  - `502 Bad Gateway`: the remote endpoint returned a non-2xx status or could not be reached (`WEBHOOK_DELIVERY_FAILED`).
+  - `504 Gateway Timeout`: the remote endpoint did not respond before the delivery timeout (`WEBHOOK_DELIVERY_TIMEOUT`).

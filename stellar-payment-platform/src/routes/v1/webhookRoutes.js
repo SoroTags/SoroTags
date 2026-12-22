@@ -2,7 +2,7 @@ const express = require('express');
 const crypto = require('crypto');
 const { v4: uuidv4 } = require('uuid');
 const { prisma } = require('../../../prismaClient');
-const { poolRun, poolAll } = require('../../db');
+const { poolGet, poolRun, poolAll } = require('../../db');
 const { logger } = require('../../logger');
 const { ApiError } = require('../../errors');
 const { asyncHandler } = require('../../middleware/asyncHandler');
@@ -10,7 +10,8 @@ const { shouldFallbackToLocalRegistry } = require('../../utils');
 const { idempotencyMiddleware } = require('../../../middleware/idempotency');
 const { authenticateUsernameOwner } = require('../../services/ownershipService');
 const { ACTIVITY_ACTIONS, recordActivity } = require('../../services/activityService');
-const { encryptSecret } = require('../../utils/webhookSecret');
+const { encryptSecret, decryptSecret } = require('../../utils/webhookSecret');
+const { sendWebhookWithDetails, SSRF_ERROR_CODE } = require('../../webhookWorker');
 
 module.exports = (redisClient) => {
   const router = express.Router();
@@ -294,6 +295,37 @@ const resolveWebhookListOwner = async (req) => {
   return authenticateWebhookCall(req);
 };
 
+const findOwnedWebhook = async (id, username) => {
+  try {
+    return await prisma.webhook.findFirst({
+      where: { id, username },
+      select: {
+        id: true,
+        username: true,
+        url: true,
+        secret: true,
+        events: true,
+      },
+    });
+  } catch (error) {
+    if (!shouldFallbackToLocalRegistry(error)) throw error;
+    const row = await poolGet(
+      'SELECT id, username, url, secret, events FROM webhooks WHERE id = $1 AND username = $2',
+      [id, username],
+    );
+    if (!row) return null;
+    return {
+      id: row.id,
+      username: row.username,
+      url: row.url,
+      secret: row.secret,
+      events: Array.isArray(row.events)
+        ? row.events
+        : (typeof row.events === 'string' ? JSON.parse(row.events || '[]') : ['*']),
+    };
+  }
+};
+
 /**
  * @openapi
  * /webhooks:
@@ -458,6 +490,184 @@ router.delete('/webhooks/:id', asyncHandler(async (req, res, next) => {
     if (err.statusCode) return next(err);
     logger.error('[webhooks] DELETE /webhooks/:id failed:', err.message);
     const generic = new Error('Failed to delete webhook');
+    generic.statusCode = 500;
+    return next(generic);
+  }
+}));
+
+/**
+ * @openapi
+ * /webhooks/{id}/test:
+ *   post:
+ *     tags:
+ *       - v1
+ *     description: POST /webhooks/:id/test — send a signed non-financial test delivery to a registered webhook endpoint
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Signed test delivery succeeded
+ *       400:
+ *         description: Invalid webhook id or SSRF-blocked target URL
+ *       404:
+ *         description: Webhook not found for authenticated caller
+ *       502:
+ *         description: Remote webhook endpoint rejected or failed delivery
+ *       504:
+ *         description: Remote webhook endpoint timed out
+ */
+router.post('/webhooks/:id/test', asyncHandler(async (req, res, next) => {
+  try {
+    if (!req.is('application/json') && Object.keys(req.body || {}).length > 0) {
+      return res.status(415).json({ error: 'Unsupported Media Type. Please send application/json' });
+    }
+
+    const user = await resolveWebhookListOwner(req);
+    const id = typeof req.params?.id === 'string' ? req.params.id.trim() : '';
+
+    if (!id) {
+      return res.status(400).json({
+        ok: false,
+        error: {
+          code: 'INVALID_INPUT',
+          message: 'Webhook id is required in URL path.',
+        },
+      });
+    }
+
+    const webhook = await findOwnedWebhook(id, user.username);
+    if (!webhook) {
+      return res.status(404).json({
+        ok: false,
+        error: {
+          code: 'WEBHOOK_NOT_FOUND',
+          message: 'Webhook not found.',
+        },
+      });
+    }
+
+    let signingSecret;
+    try {
+      signingSecret = decryptSecret(webhook.secret);
+    } catch (decryptErr) {
+      logger.error('[webhooks] Failed to decrypt signing secret for test delivery:', decryptErr.message);
+      return res.status(500).json({
+        ok: false,
+        delivered: false,
+        webhook_id: webhook.id,
+        error: {
+          code: 'WEBHOOK_SECRET_UNAVAILABLE',
+          message: 'Unable to prepare signing key for webhook test delivery.',
+        },
+      });
+    }
+
+    const eventId = `test-${uuidv4()}`;
+    const payload = {
+      event: 'webhook.test',
+      event_id: eventId,
+      test: true,
+      timestamp: new Date().toISOString(),
+      network: process.env.HORIZON_NETWORK || 'testnet',
+      data: {
+        webhook_id: webhook.id,
+        username: webhook.username,
+        message: 'Test webhook delivery from Stellar Tags',
+      },
+    };
+
+    try {
+      const delivery = await sendWebhookWithDetails(webhook.url, payload, signingSecret);
+
+      await recordActivity(prisma, {
+        username: user.username,
+        action: ACTIVITY_ACTIONS.WEBHOOK_TESTED,
+        metadata: {
+          webhook_id: webhook.id,
+          event_id: eventId,
+          status: delivery.status ?? 200,
+          delivered: true,
+        },
+        req,
+      });
+
+      return res.status(200).json({
+        ok: true,
+        delivered: true,
+        webhook_id: webhook.id,
+        event: payload.event,
+        event_id: eventId,
+        url: webhook.url,
+        status: delivery.status ?? 200,
+        timestamp: delivery.timestamp,
+        duration_ms: delivery.durationMs ?? null,
+      });
+    } catch (deliveryErr) {
+      await recordActivity(prisma, {
+        username: user.username,
+        action: ACTIVITY_ACTIONS.WEBHOOK_TESTED,
+        metadata: {
+          webhook_id: webhook.id,
+          event_id: eventId,
+          status: deliveryErr.status ?? null,
+          delivered: false,
+        },
+        req,
+      });
+
+      if (deliveryErr && deliveryErr.code === SSRF_ERROR_CODE) {
+        return res.status(400).json({
+          ok: false,
+          delivered: false,
+          webhook_id: webhook.id,
+          event: payload.event,
+          event_id: eventId,
+          url: webhook.url,
+          error: {
+            code: SSRF_ERROR_CODE,
+            message: deliveryErr.message,
+          },
+        });
+      }
+
+      if (deliveryErr && deliveryErr.name === 'AbortError') {
+        return res.status(504).json({
+          ok: false,
+          delivered: false,
+          webhook_id: webhook.id,
+          event: payload.event,
+          event_id: eventId,
+          url: webhook.url,
+          error: {
+            code: 'WEBHOOK_DELIVERY_TIMEOUT',
+            message: 'Webhook test delivery timed out.',
+          },
+        });
+      }
+
+      return res.status(502).json({
+        ok: false,
+        delivered: false,
+        webhook_id: webhook.id,
+        event: payload.event,
+        event_id: eventId,
+        url: webhook.url,
+        status: Number.isInteger(deliveryErr?.status) ? deliveryErr.status : null,
+        duration_ms: Number.isFinite(deliveryErr?.durationMs) ? deliveryErr.durationMs : null,
+        error: {
+          code: 'WEBHOOK_DELIVERY_FAILED',
+          message: deliveryErr?.message || 'Webhook test delivery failed.',
+        },
+      });
+    }
+  } catch (err) {
+    if (err.statusCode) return next(err);
+    logger.error('[webhooks] POST /webhooks/:id/test failed:', err.message);
+    const generic = new Error('Failed to send webhook test delivery');
     generic.statusCode = 500;
     return next(generic);
   }

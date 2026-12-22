@@ -19,6 +19,7 @@ const ACTIVITY_ACTIONS = {
   USER_BLOCKED: 'user.blocked',
   WEBHOOK_CREATED: 'webhook.created',
   WEBHOOK_DELETED: 'webhook.deleted',
+  WEBHOOK_TESTED: 'webhook.tested',
 };
 
 const MAX_METADATA_BYTES = 2 * 1024;
