@@ -21,9 +21,30 @@ const { logger } = require('../logger');
 // Configuration (env-overridable)
 // ---------------------------------------------------------------------------
 const HORIZON_BASE = process.env.HORIZON_BASE || 'https://horizon-testnet.stellar.org';
+const DEFAULT_HORIZON_REQUEST_TIMEOUT_MS = 8000;
 
+function resolveHorizonRequestTimeoutMs(rawValue = process.env.HORIZON_REQUEST_TIMEOUT_MS) {
+  if (typeof rawValue === 'number') {
+    return Number.isInteger(rawValue) && rawValue > 0
+      ? rawValue
+      : DEFAULT_HORIZON_REQUEST_TIMEOUT_MS;
+  }
+  if (typeof rawValue !== 'string' || !/^\d+$/.test(rawValue.trim())) {
+    return DEFAULT_HORIZON_REQUEST_TIMEOUT_MS;
+  }
+  const parsed = Number.parseInt(rawValue.trim(), 10);
+  return Number.isSafeInteger(parsed) && parsed > 0
+    ? parsed
+    : DEFAULT_HORIZON_REQUEST_TIMEOUT_MS;
+}
+
+const HORIZON_REQUEST_TIMEOUT_MS = resolveHorizonRequestTimeoutMs();
 const BREAKER_THRESHOLD = parseInt(process.env.CB_THRESHOLD, 10) || 5;
-const BREAKER_TIMEOUT = parseInt(process.env.CB_TIMEOUT_MS, 10) || 10000;
+const parsedBreakerTimeout = parseInt(process.env.CB_TIMEOUT_MS, 10);
+const BREAKER_TIMEOUT =
+  Number.isFinite(parsedBreakerTimeout) && parsedBreakerTimeout > 0
+    ? parsedBreakerTimeout
+    : Math.max(10000, HORIZON_REQUEST_TIMEOUT_MS + 1000);
 const BREAKER_RESET_TIMEOUT = parseInt(process.env.CB_RESET_TIMEOUT_MS, 10) || 30000;
 const HORIZON_KEEP_ALIVE = process.env.HORIZON_KEEP_ALIVE !== 'false';
 const parsedMaxSockets = parseInt(process.env.HORIZON_MAX_SOCKETS, 10);
@@ -57,6 +78,7 @@ const horizonHttpsAgent = horizonAgents.httpsAgent;
 logger.info(
   `Horizon HTTP agent: keepAlive=${horizonAgents.keepAlive} maxSockets=${horizonAgents.maxSockets}`,
 );
+logger.info(`Horizon request timeout: ${HORIZON_REQUEST_TIMEOUT_MS}ms`);
 
 // ---------------------------------------------------------------------------
 // Horizon Server Instance (with shared pooled agents)
@@ -64,11 +86,13 @@ logger.info(
 const horizon = new Horizon.Server(HORIZON_BASE, {
   httpAgent: horizonHttpAgent,
   httpsAgent: horizonHttpsAgent,
+  timeout: HORIZON_REQUEST_TIMEOUT_MS,
 });
 
 if (horizon && horizon.httpClient && horizon.httpClient.defaults) {
   horizon.httpClient.defaults.httpAgent = horizonHttpAgent;
   horizon.httpClient.defaults.httpsAgent = horizonHttpsAgent;
+  horizon.httpClient.defaults.timeout = HORIZON_REQUEST_TIMEOUT_MS;
   horizon.httpClient.defaults.fetchOptions = {
     ...(horizon.httpClient.defaults.fetchOptions || {}),
     agent: HORIZON_BASE.startsWith('http://') ? horizonHttpAgent : horizonHttpsAgent,
@@ -100,6 +124,56 @@ function getHorizonPoolStats() {
       queuedRequests: countBuckets(horizonHttpsAgent.requests),
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Request Timeout Helpers for Standard Horizon Calls
+// ---------------------------------------------------------------------------
+class HorizonTimeoutError extends Error {
+  constructor(operation, timeoutMs) {
+    super(`Horizon request "${operation}" timed out after ${timeoutMs}ms`);
+    this.name = 'HorizonTimeoutError';
+    this.code = 'EHORIZONTIMEOUT';
+    this.isTimeout = true;
+    this.operation = operation;
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+function isHorizonTimeoutError(err) {
+  if (!err || typeof err !== 'object') return false;
+  return (
+    err instanceof HorizonTimeoutError ||
+    err.isTimeout === true ||
+    err.code === 'EHORIZONTIMEOUT' ||
+    err.code === 'ECONNABORTED' ||
+    err.code === 'ETIMEDOUT'
+  );
+}
+
+/**
+ * Enforces a bounded request timeout around a standard Horizon SDK promise.
+ * Works alongside `horizon.httpClient.defaults.timeout` so calls fail fast
+ * with a structured HorizonTimeoutError even if an adapter ignores defaults.
+ */
+function withHorizonTimeout(promise, { timeoutMs = HORIZON_REQUEST_TIMEOUT_MS, operation = 'horizon' } = {}) {
+  const effectiveTimeoutMs = resolveHorizonRequestTimeoutMs(timeoutMs);
+  let timer;
+
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new HorizonTimeoutError(operation, effectiveTimeoutMs);
+      logger.warn(`[HorizonTimeout] ${err.message}`);
+      reject(err);
+    }, effectiveTimeoutMs);
+    if (typeof timer.unref === 'function') {
+      timer.unref();
+    }
+  });
+
+  return Promise.race([Promise.resolve(promise), timeoutPromise]).finally(() => {
+    clearTimeout(timer);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -149,33 +223,45 @@ function createBreaker(fn, options = {}) {
  * When the breaker is open, opossum throws CircuitBreakerOpenError.
  */
 const loadAccountBreaker = createBreaker(
-  (accountId) => horizon.loadAccount(accountId),
+  (accountId, timeoutMs) =>
+    withHorizonTimeout(horizon.loadAccount(accountId), {
+      timeoutMs,
+      operation: 'loadAccount',
+    }),
 );
 
-async function loadAccount(accountId) {
-  return loadAccountBreaker.fire(accountId);
+async function loadAccount(accountId, options = {}) {
+  return loadAccountBreaker.fire(accountId, options.timeoutMs);
 }
 
 /**
  * Fetch a single transaction by hash.
  */
 const fetchTransactionBreaker = createBreaker(
-  (txHash) => horizon.transactions().transaction(txHash).call(),
+  (txHash, timeoutMs) =>
+    withHorizonTimeout(horizon.transactions().transaction(txHash).call(), {
+      timeoutMs,
+      operation: 'fetchTransaction',
+    }),
 );
 
-async function fetchTransaction(txHash) {
-  return fetchTransactionBreaker.fire(txHash);
+async function fetchTransaction(txHash, options = {}) {
+  return fetchTransactionBreaker.fire(txHash, options.timeoutMs);
 }
 
 /**
  * Fetch all payment operations for a given transaction.
  */
 const fetchPaymentsForTransactionBreaker = createBreaker(
-  (txHash) => horizon.payments().forTransaction(txHash).call(),
+  (txHash, timeoutMs) =>
+    withHorizonTimeout(horizon.payments().forTransaction(txHash).call(), {
+      timeoutMs,
+      operation: 'fetchPaymentsForTransaction',
+    }),
 );
 
-async function fetchPaymentsForTransaction(txHash) {
-  return fetchPaymentsForTransactionBreaker.fire(txHash);
+async function fetchPaymentsForTransaction(txHash, options = {}) {
+  return fetchPaymentsForTransactionBreaker.fire(txHash, options.timeoutMs);
 }
 
 /**
@@ -184,15 +270,18 @@ async function fetchPaymentsForTransaction(txHash) {
  * `CircuitBreakerOpenError` instead of hanging on the HTTP timeout.
  */
 const fetchPaymentsForAccountBreaker = createBreaker(
-  ({ address, limit, cursor, order }) => {
+  ({ address, limit, cursor, order, timeoutMs }) => {
     let call = horizon.payments().forAccount(address).order(order).limit(limit);
     if (cursor) call = call.cursor(cursor);
-    return call.call();
+    return withHorizonTimeout(call.call(), {
+      timeoutMs,
+      operation: 'fetchPaymentsForAccount',
+    });
   },
 );
 
-async function fetchPaymentsForAccount({ address, limit, cursor, order }) {
-  return fetchPaymentsForAccountBreaker.fire({ address, limit, cursor, order });
+async function fetchPaymentsForAccount({ address, limit, cursor, order, timeoutMs }) {
+  return fetchPaymentsForAccountBreaker.fire({ address, limit, cursor, order, timeoutMs });
 }
 
 /**
@@ -200,26 +289,35 @@ async function fetchPaymentsForAccount({ address, limit, cursor, order }) {
  * Returns a page-like object whose `.next()` method is also circuit-protected.
  */
 const fetchFirstPaymentsPageBreaker = createBreaker(
-  ({ address, order, pageSize }) =>
-    horizon.payments().forAccount(address).order(order).limit(pageSize).call(),
+  ({ address, order, pageSize, timeoutMs }) =>
+    withHorizonTimeout(
+      horizon.payments().forAccount(address).order(order).limit(pageSize).call(),
+      {
+        timeoutMs,
+        operation: 'fetchFirstPaymentsPage',
+      },
+    ),
 );
 
-async function fetchFirstPaymentsPage({ address, order, pageSize }) {
-  const page = await fetchFirstPaymentsPageBreaker.fire({ address, order, pageSize });
-  return wrapPageWithBreaker(page);
+async function fetchFirstPaymentsPage({ address, order, pageSize, timeoutMs }) {
+  const page = await fetchFirstPaymentsPageBreaker.fire({ address, order, pageSize, timeoutMs });
+  return wrapPageWithBreaker(page, { timeoutMs });
 }
 
 /**
  * Wraps a Horizon pagination result so its `.next()` call is also circuit-
  * protected.  Non-Horizon calls (e.g. `records`, `_embedded`) pass through.
  */
-function wrapPageWithBreaker(page) {
+function wrapPageWithBreaker(page, { timeoutMs } = {}) {
   if (!page || typeof page.next !== 'function') return page;
 
   const originalNext = page.next.bind(page);
   const nextBreaker = createBreaker((cursor) => {
-    if (cursor) return originalNext(cursor);
-    return originalNext();
+    const callPromise = cursor ? originalNext(cursor) : originalNext();
+    return withHorizonTimeout(callPromise, {
+      timeoutMs,
+      operation: 'paymentsPage.next',
+    });
   });
 
   return Object.create(page, {
@@ -246,11 +344,19 @@ module.exports = {
 
   // Configuration (useful for tests / introspection)
   HORIZON_BASE,
+  DEFAULT_HORIZON_REQUEST_TIMEOUT_MS,
+  HORIZON_REQUEST_TIMEOUT_MS,
+  resolveHorizonRequestTimeoutMs,
   HORIZON_KEEP_ALIVE,
   HORIZON_MAX_SOCKETS,
   BREAKER_THRESHOLD,
   BREAKER_TIMEOUT,
   BREAKER_RESET_TIMEOUT,
+
+  // Timeout helpers & error classification
+  HorizonTimeoutError,
+  isHorizonTimeoutError,
+  withHorizonTimeout,
 
   // Circuit-breaker–wrapped helpers
   loadAccount,
