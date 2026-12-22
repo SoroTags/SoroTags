@@ -6,8 +6,19 @@ const { AsyncLocalStorage } = require('async_hooks');
 // so the logger can tag records without every call site passing an ID around.
 const requestContext = new AsyncLocalStorage();
 
-const runWithTraceId = (traceId, callback) => requestContext.run({ traceId }, callback);
+const runWithRequestContext = ({ traceId, correlationId } = {}, callback) =>
+  requestContext.run({ traceId, correlationId }, callback);
+
+const runWithTraceId = (traceId, callback, correlationId) =>
+  runWithRequestContext({ traceId, correlationId: correlationId ?? traceId }, callback);
 
 const getTraceId = () => requestContext.getStore()?.traceId;
 
-module.exports = { runWithTraceId, getTraceId };
+const getCorrelationId = () => requestContext.getStore()?.correlationId;
+
+module.exports = {
+  runWithRequestContext,
+  runWithTraceId,
+  getTraceId,
+  getCorrelationId,
+};

@@ -450,6 +450,13 @@ the status or the message text, which may be reworded. `details` appears only
 when the failure is field-level. `correlation_id` is on every error;
 `reference_id` is added on `5xx` and matches the logged stack.
 
+Every HTTP response — both successful (`2xx`/`3xx`) and error responses — also
+returns the same identifier in the `X-Correlation-ID` response header (echoing a
+valid caller-supplied `X-Correlation-ID` of up to 128 printable ASCII
+characters, or generating a fresh UUID v4). The header is exposed to browser
+clients via `Access-Control-Expose-Headers` so callers can trace any request
+against server logs.
+
 | Code | Status | Raised when |
 | --- | --- | --- |
 | `INVALID_INPUT` | 400 | Malformed query, JSON, or a rejected value |
