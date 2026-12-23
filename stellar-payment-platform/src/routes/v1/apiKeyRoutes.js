@@ -230,7 +230,7 @@ router.post('/:id/revoke', requireAuth, requireJson, validateSchema({ body: revo
   }));
 
   // POST /auth/api-keys/:id/rotate
-  // Rotate an API key: generate new key, revoke old one with grace period
+  // Rotate an API key: generate new key; old key expires at the end of a bounded grace period
   
 /**
  * @openapi
@@ -258,14 +258,27 @@ router.post('/:id/rotate', requireAuth, requireJson, validateSchema({ body: rota
         return next(new ApiError('CONFLICT', 'API key is already revoked'));
       }
 
+      // A key already rotated out is still active during its overlap window.
+      // Rotating it again would copy its shortened expiry onto the new key.
+      if (oldRecord.revokedBy === 'rotation') {
+        return next(new ApiError('CONFLICT', 'API key has already been rotated'));
+      }
+
       // Generate new key
       const rawKey = KEY_PREFIX + crypto.randomBytes(32).toString('hex');
       const keyHash = hashKey(rawKey);
       const keyPrefix = rawKey.slice(0, 12);
 
-      // Revoke old key with grace period
-      const graceExpiresAt = new Date(Date.now() + grace_period_hours * 60 * 60 * 1000);
+      // Old key stays valid for a bounded overlap window: its expiresAt is set to the
+      // end of the grace period (never later than its existing expiry). requireApiKey
+      // rejects it once that time passes. Not revokedAt, which would cut it off now.
+      const requestedGraceEnd = new Date(Date.now() + grace_period_hours * 60 * 60 * 1000);
+      const graceExpiresAt = oldRecord.expiresAt && oldRecord.expiresAt < requestedGraceEnd
+        ? oldRecord.expiresAt
+        : requestedGraceEnd;
 
+      // Known limitation: two concurrent rotations of the same key can both pass the
+      // checks above. Making this atomic needs an interactive transaction.
       const [newRecord] = await prisma.$transaction([
         prisma.apiKey.create({
           data: {
@@ -280,7 +293,7 @@ router.post('/:id/rotate', requireAuth, requireJson, validateSchema({ body: rota
         prisma.apiKey.update({
           where: { id },
           data: {
-            revokedAt: new Date(),
+            expiresAt: graceExpiresAt,
             revokedBy: 'rotation',
           },
         }),
@@ -303,7 +316,6 @@ router.post('/:id/rotate', requireAuth, requireJson, validateSchema({ body: rota
           },
           old_key: {
             id: oldRecord.id,
-            revoked_at: new Date(),
             grace_period_expires_at: graceExpiresAt,
           },
         },
