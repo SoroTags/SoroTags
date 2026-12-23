@@ -33,8 +33,12 @@ const MAX_USERNAMES_PER_ADDRESS = 5;
 // the result stays stable if no row is flagged (e.g. legacy data).
 const PRIMARY_USERNAME_ORDER = [{ isPrimary: 'desc' }, { createdAt: 'asc' }];
 
+// Usernames are normalised to Unicode NFKC before any uniqueness check or
+// lookup. Without this, canonically equivalent names (precomposed "é" vs.
+// "e" + combining accent) and compatibility forms (fullwidth "ａdmin") would
+// be stored as distinct usernames and could bypass the reserved-name list.
 function normalizeNameTag(value) {
-  const trimmed = typeof value === 'string' ? value.trim() : '';
+  const trimmed = typeof value === 'string' ? value.trim().normalize('NFKC') : '';
   if (!trimmed) return '';
   const separator = trimmed.indexOf('*');
   if (separator === -1) return `${trimmed}*${DEFAULT_FEDERATION_DOMAIN}`;

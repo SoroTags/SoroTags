@@ -14,9 +14,10 @@ async function transferAccount(username, oldAddress, newAddress, oldSignature, n
     throw error;
   }
 
-  // Normalise the username to lowercase so lookups are consistent regardless
-  // of the casing the caller supplied (federation addresses are case-insensitive).
-  const normalizedUsername = username.toLowerCase().trim();
+  // Normalise the username to NFKC and lowercase so lookups are consistent
+  // regardless of the Unicode form or casing the caller supplied (federation
+  // addresses are case-insensitive).
+  const normalizedUsername = username.normalize('NFKC').toLowerCase().trim();
 
   if (!oldAddress || !newAddress) {
     const error = new Error('Both oldAddress and newAddress are required');
