@@ -270,6 +270,18 @@ const apiKeyTier = async (req, res, next) => {
   next();
 };
 
+// #248 — Shared 429 handler for every limiter so throttled responses always
+// carry Retry-After (express-rate-limit's default handler omits it). Prefers
+// the limiter's own reset time when available, falling back to the window.
+const rateLimitHandler = (req, res, next, options) => {
+  const resetTime = req.rateLimit && req.rateLimit.resetTime;
+  const retryAfter = resetTime
+    ? Math.max(1, Math.ceil((new Date(resetTime).getTime() - Date.now()) / 1000))
+    : Math.max(1, Math.ceil((options.windowMs || RATE_LIMIT_WINDOW_MS) / 1000));
+  res.set("Retry-After", String(retryAfter));
+  res.status(options.statusCode).json(options.message);
+};
+
 const limiter = rateLimit({
   windowMs: RATE_LIMIT_WINDOW_MS,
   // The effective limit depends on the tier; resolved per request below.
@@ -306,14 +318,7 @@ const limiter = rateLimit({
     }
   },
   // #177 — Include Retry-After on 429 responses so clients know when to retry.
-  handler: (req, res, next, options) => {
-    const retryAfter = Math.max(
-      1,
-      Math.ceil((options.windowMs || RATE_LIMIT_WINDOW_MS) / 1000),
-    );
-    res.set("Retry-After", String(retryAfter));
-    res.status(options.statusCode).json(options.message);
-  },
+  handler: rateLimitHandler,
 });
 
 // Per-IP limiter specifically for sensitive, unauthenticated endpoints.
@@ -335,6 +340,7 @@ const ipLimiter = rateLimit({
   ),
   keyGenerator: (req) =>
     req.ip || (req.connection && req.connection.remoteAddress) || "",
+  handler: rateLimitHandler,
 });
 
 app.use(cors(corsOptions));
@@ -1389,6 +1395,7 @@ const authLimiter = rateLimit({
   ),
   keyGenerator: (req) =>
     req.ip || (req.connection && req.connection.remoteAddress) || "",
+  handler: rateLimitHandler,
 });
 
 app.use("/api", v1Router);
