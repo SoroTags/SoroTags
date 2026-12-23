@@ -1,5 +1,37 @@
 const HEADERS = ['id', 'timestamp', 'direction', 'counterparty', 'amount', 'asset', 'status', 'type', 'transactionHash'];
 
+const PAYMENT_STATUSES = ['submitted', 'confirmed', 'failed'];
+
+const STATUS_ALIASES = {
+  submitted: 'submitted',
+  pending: 'submitted',
+  processing: 'submitted',
+  in_progress: 'submitted',
+  initiated: 'submitted',
+  confirmed: 'confirmed',
+  complete: 'confirmed',
+  completed: 'confirmed',
+  success: 'confirmed',
+  succeeded: 'confirmed',
+  settled: 'confirmed',
+  failed: 'failed',
+  failure: 'failed',
+  error: 'failed',
+  rejected: 'failed',
+  cancelled: 'failed',
+  canceled: 'failed',
+  expired: 'failed',
+};
+
+/** Normalize a raw backend payment status to 'submitted', 'confirmed', or 'failed'. */
+export function normalizePaymentStatus(status) {
+  if (status === null || status === undefined) return '';
+  const key = String(status).trim().toLowerCase();
+  if (!key) return '';
+  if (PAYMENT_STATUSES.includes(key)) return key;
+  return STATUS_ALIASES[key] ?? key;
+}
+
 /** Quote a cell and neutralise spreadsheet formula injection. */
 export function csvCell(value) {
   let text = value === null || value === undefined ? '' : String(value);
@@ -11,7 +43,17 @@ export function csvCell(value) {
 /** Build CSV text from history rows. Timestamps and amounts stay machine readable. */
 export function buildHistoryCsv(entries) {
   const lines = entries.map((e) =>
-    [e.id, e.createdAt, e.direction, e.counterparty, e.amount, e.asset, e.status, e.type, e.transactionHash]
+    [
+      e.id,
+      e.createdAt,
+      e.direction,
+      e.counterparty,
+      e.amount,
+      e.asset,
+      normalizePaymentStatus(e.status),
+      e.type,
+      e.transactionHash,
+    ]
       .map(csvCell)
       .join(','),
   );

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import CopyButton from './CopyButton';
 import './RecentAddresses.css';
 
 /**
@@ -119,6 +120,11 @@ function RecentAddresses({ addresses, onSelect, onClear, isVisible, onClose }) {
               </svg>
               <span className="recent-addresses__label">{address}</span>
             </button>
+            <CopyButton
+              value={address}
+              label={`Copy ${address}`}
+              className="recent-addresses__copy"
+            />
           </li>
         ))}
       </ul>

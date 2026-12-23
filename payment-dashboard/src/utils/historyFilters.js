@@ -5,17 +5,43 @@ export const DEFAULT_HISTORY_FILTERS = { status: 'all', from: '', to: '' };
 const startOfDay = (value) => new Date(`${value}T00:00:00`);
 const endOfDay = (value) => new Date(`${value}T23:59:59.999`);
 
+export const PAYMENT_STATES = ['submitted', 'confirmed', 'failed'];
+
+const STATE_ALIASES = {
+  submitted: 'submitted',
+  pending: 'submitted',
+  confirmed: 'confirmed',
+  success: 'confirmed',
+  succeeded: 'confirmed',
+  failed: 'failed',
+  error: 'failed',
+  rejected: 'failed',
+};
+
 /**
- * Pure filter. Status is "all" | "Success" | "Failed"; from/to are
- * inclusive YYYY-MM-DD strings. Rows with an invalid date are excluded
- * whenever a date bound is set.
+ * Normalizes a raw payment status (e.g. "Success", "pending", "FAILED")
+ * into one of "submitted" | "confirmed" | "failed". Unknown or missing
+ * values are returned as "submitted" so in-flight payments are never
+ * reported as settled.
+ */
+export function normalizePaymentState(status) {
+  if (typeof status !== 'string') return 'submitted';
+  const key = status.trim().toLowerCase();
+  return STATE_ALIASES[key] ?? 'submitted';
+}
+
+/**
+ * Pure filter. Status is "all" | "submitted" | "confirmed" | "failed";
+ * from/to are inclusive YYYY-MM-DD strings. Rows with an invalid date are
+ * excluded whenever a date bound is set. Raw entry statuses are normalized
+ * before comparison.
  */
 export function filterHistory(entries, filters = DEFAULT_HISTORY_FILTERS) {
   const { status = 'all', from = '', to = '' } = filters;
   const fromDate = from ? startOfDay(from) : null;
   const toDate = to ? endOfDay(to) : null;
   return entries.filter((entry) => {
-    if (status !== 'all' && entry.status !== status) return false;
+    if (status !== 'all' && normalizePaymentState(entry.status) !== status) return false;
     if (fromDate || toDate) {
       const time = new Date(entry.createdAt);
       if (Number.isNaN(time.getTime())) return false;

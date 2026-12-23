@@ -16,6 +16,157 @@ export const API_BASE =
 export const DEFAULT_FEDERATION_DOMAIN = 'localhost';
 export const HORIZON_BASE = 'https://horizon-testnet.stellar.org';
 export const ANALYTICS_WINDOW_MS = 60 * 60 * 1000;
+
+/**
+ * Explorer base URLs keyed by the network name the dashboard can be pointed at.
+ * Unknown networks deliberately have no entry so callers can fall back to
+ * plain text instead of linking to the wrong explorer.
+ */
+export const EXPLORER_BASES = {
+  testnet: 'https://stellar.expert/explorer/testnet',
+  mainnet: 'https://stellar.expert/explorer/public',
+  public: 'https://stellar.expert/explorer/public',
+  futurenet: 'https://stellar.expert/explorer/futurenet',
+};
+
+const TX_HASH_PATTERN = /^[0-9a-f]{64}$/i;
+
+/**
+ * Builds a Stellar explorer link for a completed transaction.
+ *
+ * Returns `null` when the network is unknown or the hash is missing/invalid so
+ * callers can render the hash as plain text rather than a broken link.
+ *
+ * @param {string | null | undefined} hash
+ * @param {string | null | undefined} [network]
+ * @returns {string | null}
+ */
+export const buildExplorerTxUrl = (hash, network = 'testnet') => {
+  if (typeof hash !== 'string') {
+    return null;
+  }
+
+  const normalizedHash = hash.trim();
+  if (!TX_HASH_PATTERN.test(normalizedHash)) {
+    return null;
+  }
+
+  const key = typeof network === 'string' ? network.trim().toLowerCase() : '';
+  const base = EXPLORER_BASES[key];
+  if (!base) {
+    return null;
+  }
+
+  return `${base}/tx/${normalizedHash}`;
+};
+
+/**
+ * Canonical payment states surfaced by the dashboard.
+ *
+ * @typedef {'submitted' | 'confirmed' | 'failed'} PaymentStatus
+ */
+
+const PAYMENT_STATUS_ALIASES = {
+  submitted: 'submitted',
+  pending: 'submitted',
+  processing: 'submitted',
+  in_progress: 'submitted',
+  inprogress: 'submitted',
+  confirming: 'submitted',
+  sent: 'submitted',
+  broadcast: 'submitted',
+  confirmed: 'confirmed',
+  success: 'confirmed',
+  succeeded: 'confirmed',
+  complete: 'confirmed',
+  completed: 'confirmed',
+  settled: 'confirmed',
+  failed: 'failed',
+  failure: 'failed',
+  error: 'failed',
+  rejected: 'failed',
+  declined: 'failed',
+  cancelled: 'failed',
+  canceled: 'failed',
+  expired: 'failed',
+};
+
+/**
+ * Normalizes backend/API statuses and local submission state into one of
+ * `submitted`, `confirmed`, or `failed`.
+ *
+ * Unknown or missing values fall back to `submitted`, which is the safest
+ * state to show: it never claims a payment settled and never tells the user a
+ * payment failed when it may still be in flight.
+ *
+ * @param {unknown} status
+ * @returns {PaymentStatus}
+ */
+export const normalizePaymentStatus = (status) => {
+  if (typeof status !== 'string') {
+    return 'submitted';
+  }
+
+  const key = status.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  return PAYMENT_STATUS_ALIASES[key] || 'submitted';
+};
+
+/**
+ * Copies text to the clipboard, using the async Clipboard API when available
+ * and falling back to a hidden textarea + `execCommand('copy')` otherwise.
+ *
+ * Resolves with `true` on success and rejects with an `Error` when no copy
+ * mechanism is available or the copy is refused, so callers can show a
+ * failure message instead of silently doing nothing.
+ *
+ * @param {string} text
+ * @returns {Promise<boolean>}
+ */
+export const copyToClipboard = async (text) => {
+  const value = typeof text === 'string' ? text : String(text ?? '');
+  if (!value) {
+    throw new Error('Nothing to copy.');
+  }
+
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.clipboard &&
+    typeof navigator.clipboard.writeText === 'function'
+  ) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      // Fall through to the legacy path below.
+    }
+  }
+
+  if (typeof document === 'undefined' || !document.body) {
+    throw new Error('Clipboard is not available in this environment.');
+  }
+
+  const textarea = document.createElement('textarea');
+  textarea.value = value;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.top = '-1000px';
+  textarea.style.opacity = '0';
+
+  document.body.appendChild(textarea);
+  try {
+    textarea.select();
+    textarea.setSelectionRange(0, value.length);
+    const copied =
+      typeof document.execCommand === 'function' &&
+      document.execCommand('copy');
+    if (!copied) {
+      throw new Error('Copy command was rejected.');
+    }
+    return true;
+  } finally {
+    document.body.removeChild(textarea);
+  }
+};
 export const ANALYTICS_PAGE_LIMIT = 200;
 export const ANALYTICS_MAX_PAGES = 5;
 export const ANALYTICS_REFRESH_MS = 60 * 1000;

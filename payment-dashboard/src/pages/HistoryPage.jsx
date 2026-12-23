@@ -1,7 +1,25 @@
 import { useEffect, useState } from 'react';
 import { fetchTransactions } from '../api/transactions';
+import StatusBadge from '../components/StatusBadge';
+import CopyButton from '../components/CopyButton';
+import { getExplorerTxUrl } from '../utils/explorer';
 
 const DEFAULT_LIMIT = 20;
+
+const VALID_TX_HASH = /^[0-9a-fA-F]{64}$/;
+
+function normalizeStatus(tx) {
+  const raw = tx?.status ?? tx?.state;
+  if (typeof raw !== 'string') return 'unknown';
+  return raw.trim().toLowerCase();
+}
+
+function getTransactionHash(tx) {
+  const hash = tx?.hash ?? tx?.transactionHash ?? tx?.txHash;
+  if (typeof hash !== 'string') return null;
+  const trimmed = hash.trim();
+  return VALID_TX_HASH.test(trimmed) ? trimmed : null;
+}
 
 export default function HistoryPage() {
   const [transactions, setTransactions] = useState([]);
@@ -69,13 +87,48 @@ export default function HistoryPage() {
 
       {!loading && transactions.length > 0 && (
         <ul className="transaction-list">
-          {transactions.map((tx) => (
-            <li key={tx.id} className="transaction-item">
-              <span className="transaction-id">{tx.id}</span>
-              <span className="transaction-amount">{tx.amount}</span>
-              <span className="transaction-date">{tx.createdAt ?? tx.date}</span>
-            </li>
-          ))}
+          {transactions.map((tx) => {
+            const status = normalizeStatus(tx);
+            const hash = getTransactionHash(tx);
+            const explorerUrl =
+              status === 'confirmed' && hash
+                ? getExplorerTxUrl(hash, tx?.network)
+                : null;
+            const address = tx?.address ?? tx?.destination ?? null;
+
+            return (
+              <li key={tx.id} className="transaction-item">
+                <span className="transaction-id">
+                  {tx.id}
+                  {tx.id != null && (
+                    <CopyButton
+                      value={String(tx.id)}
+                      label="Copy transaction ID"
+                    />
+                  )}
+                </span>
+                {address && (
+                  <span className="transaction-address">
+                    {address}
+                    <CopyButton value={String(address)} label="Copy address" />
+                  </span>
+                )}
+                <span className="transaction-amount">{tx.amount}</span>
+                <span className="transaction-date">{tx.createdAt ?? tx.date}</span>
+                <StatusBadge status={status} />
+                {explorerUrl && (
+                  <a
+                    className="transaction-explorer-link"
+                    href={explorerUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    View on Stellar Explorer
+                  </a>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
 

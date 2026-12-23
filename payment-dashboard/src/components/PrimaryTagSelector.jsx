@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { API_BASE } from '../views/shared';
+import CopyButton from './CopyButton';
 
 /**
  * Default promote call. Assumes the authenticated endpoint added by upstream
@@ -56,6 +57,14 @@ export default function PrimaryTagSelector({ tags, onPromote = promoteAliasToPri
       <button type="button" onClick={handleSave} aria-disabled={busy || selected === current}>
         {busy ? 'Saving...' : 'Set as primary'}
       </button>
+      {selected && (
+        <CopyButton
+          value={selected}
+          label={`Copy ${selected}`}
+          copiedLabel="Copied"
+          aria-label={`Copy tag ${selected}`}
+        />
+      )}
       {error && <p role="alert">{error}</p>}
     </section>
   );

@@ -1,5 +1,13 @@
 import { useEffect, useState } from 'react';
-import { API_BASE, apiErrorMessage, walletKit } from './shared'; // <-- 1. Import walletKit instead of Freighter
+import {
+  API_BASE,
+  apiErrorMessage,
+  explorerTxUrl,
+  mapSubmissionStatus,
+  walletKit,
+} from './shared'; // <-- 1. Import walletKit instead of Freighter
+import CopyButton from '../components/CopyButton';
+import StatusBadge from '../components/StatusBadge';
 
 const USERNAME_REGEX = /^[a-zA-Z0-9]/;
 
@@ -39,6 +47,10 @@ function RegistrationPage({
   });
   const [isConnecting, setIsConnecting] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  /** @type {[string, (hash: string) => void]} */
+  const [txHash, setTxHash] = useState("");
+  /** @type {[string, (state: string) => void]} */
+  const [submissionState, setSubmissionState] = useState("idle");
 
   const walletLabel = userPublicKey
     ? `Connected: ${userPublicKey.substring(0, 5)}...${userPublicKey.substring(51)}`
@@ -143,6 +155,8 @@ function RegistrationPage({
     setMemoError("");
 
     setIsSubmitting(true);
+    setTxHash("");
+    setSubmissionState("submitted");
     // 3. Removed the hardcoded Freighter text
     setStatusMessage(
       "Approve the signature request in your wallet...",
@@ -213,6 +227,7 @@ function RegistrationPage({
         // Handle all other normal errors
         setStatusMessage(message || "Signature request cancelled.", "error");
       }
+      setSubmissionState("failed");
       setIsSubmitting(false);
       return;
     }
@@ -252,6 +267,7 @@ function RegistrationPage({
                 setUsernameError(fieldErrors.username);
                 setAddressError(fieldErrors.address);
                 setStatusMessage("", "neutral");
+                setSubmissionState("failed");
                 return null;
               }
             }
@@ -259,6 +275,7 @@ function RegistrationPage({
             if (response.status === 409) {
               setUsernameError("Username already taken");
               setStatusMessage("", "neutral");
+              setSubmissionState("failed");
               return null;
             }
 
@@ -272,6 +289,10 @@ function RegistrationPage({
           if (data === null) {
             return;
           }
+          setSubmissionState("confirmed");
+          if (typeof data?.txHash === "string" && data.txHash) {
+            setTxHash(data.txHash);
+          }
           setStatusMessage("Username reserved and saved.", "success");
 
           setTimeout(() => {
@@ -282,6 +303,7 @@ function RegistrationPage({
         })
         .catch((error) => {
           const message = error instanceof Error ? error.message : String(error);
+          setSubmissionState("failed");
           setStatusMessage(message || "Registration failed.", "error");
         })
         .finally(() => {
@@ -289,6 +311,7 @@ function RegistrationPage({
         });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      setSubmissionState("failed");
       setStatusMessage(message || "Registration failed.", "error");
     } finally {
       setIsSubmitting(false);
@@ -350,8 +373,26 @@ function RegistrationPage({
               readOnly
               placeholder="Connect a wallet"
             />
+            {userPublicKey && (
+              <CopyButton
+                value={userPublicKey}
+                label="Copy address"
+                copiedLabel="Address copied"
+              />
+            )}
             {addressError && <small className="field-error">{addressError}</small>}
           </label>
+
+          {username.trim() && (
+            <div className="field">
+              <span>Tag</span>
+              <CopyButton
+                value={username.trim().toLowerCase()}
+                label="Copy tag"
+                copiedLabel="Tag copied"
+              />
+            </div>
+          )}
 
           <label className="field">
             <span>Memo type (optional)</span>
@@ -392,6 +433,22 @@ function RegistrationPage({
           >
             {isSubmitting ? "Registering..." : "Register username"}
           </button>
+
+          {submissionState !== "idle" && (
+            <StatusBadge state={mapSubmissionStatus(submissionState)} />
+          )}
+
+          {txHash && (
+            <p className="status status-success">
+              <a
+                href={explorerTxUrl(txHash)}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                View transaction on Stellar explorer
+              </a>
+            </p>
+          )}
 
           {status.text && (
             <p className={`status status-${status.tone}`}>{status.text}</p>

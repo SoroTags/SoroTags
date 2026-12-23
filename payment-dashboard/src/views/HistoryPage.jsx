@@ -9,6 +9,10 @@ import LocaleSelect from '../components/LocaleSelect';
 import { formatAmountText, useLocalePreference } from '../utils/localeFormat';
 import { formatTimestamp, useTimezonePreference } from '../utils/timezoneFormat';
 import { NAV_STORAGE_KEY, formatShortAddress, useNavState, useWalletMenu } from './shared';
+import { buildExplorerTxUrl } from '../utils/explorer';
+import { normalizePaymentStatus } from '../utils/paymentStatus';
+import StatusBadge from '../components/StatusBadge';
+import CopyButton from '../components/CopyButton';
 
 /**
  * @typedef {Object} HistoryEntry
@@ -179,13 +183,11 @@ function HistoryPage({
                 const counterparty =
                   change.from === userPublicKey ? change.to : change.from;
                 const amount = `${change.amount} XLM`;
-                const status =
-                  record.transaction_successful === false
-                    ? "Failed"
-                    : "Success";
-                const explorerLink = record.transaction_hash
-                  ? `https://stellar.expert/explorer/testnet/tx/${record.transaction_hash}`
-                  : "";
+                const status = normalizePaymentStatus(record);
+                const explorerLink =
+                  status === "confirmed"
+                    ? buildExplorerTxUrl(record.transaction_hash) || ""
+                    : "";
 
                 return {
                   id: `${record.id}-${index}`,
@@ -223,11 +225,11 @@ function HistoryPage({
                 : record.asset_code || "Asset";
             const rawAmount = record.amount || record.starting_balance || "";
             const amount = rawAmount ? `${rawAmount} ${asset}` : "-";
-            const status =
-              record.transaction_successful === false ? "Failed" : "Success";
-            const explorerLink = record.transaction_hash
-              ? `https://stellar.expert/explorer/testnet/tx/${record.transaction_hash}`
-              : "";
+            const status = normalizePaymentStatus(record);
+            const explorerLink =
+              status === "confirmed"
+                ? buildExplorerTxUrl(record.transaction_hash) || ""
+                : "";
 
             return [
               {
@@ -250,7 +252,7 @@ function HistoryPage({
           );
 
         const latest = formatted[0];
-        if (latest?.status === "Success") {
+        if (latest?.status === "confirmed") {
           const lastSeen = sessionStorage.getItem("stellar-last-tx");
           const latestKey = `${latest.transactionHash || latest.id}-${latest.amount}`;
           if (latestKey !== lastSeen) {
@@ -484,10 +486,20 @@ function HistoryPage({
                   {hf.rows.map((entry) => (
                     <Fragment key={entry.id}>
                       <tr>
-                        <td>{formatShortAddress(entry.counterparty)}</td>
+                        <td>
+                          <span className="address-cell">
+                            {formatShortAddress(entry.counterparty)}
+                            <CopyButton
+                              value={entry.counterparty}
+                              label="Copy address"
+                            />
+                          </span>
+                        </td>
                         <td>{entry.direction}</td>
                         <td>{formatAmountText(entry.amount, locale)}</td>
-                        <td>{entry.status}</td>
+                        <td>
+                          <StatusBadge status={entry.status} />
+                        </td>
                         <td>
                           <button
                             type="button"
@@ -512,6 +524,10 @@ function HistoryPage({
                               <div>
                                 <strong>Counterparty:</strong>{" "}
                                 {entry.counterparty}
+                                <CopyButton
+                                  value={entry.counterparty}
+                                  label="Copy address"
+                                />
                               </div>
                               <div>
                                 <strong>Asset:</strong> {entry.asset}
@@ -523,6 +539,12 @@ function HistoryPage({
                               <div>
                                 <strong>Hash:</strong>{" "}
                                 {entry.transactionHash || "Unavailable"}
+                                {entry.transactionHash && (
+                                  <CopyButton
+                                    value={entry.transactionHash}
+                                    label="Copy transaction hash"
+                                  />
+                                )}
                               </div>
                               {entry.explorerLink && (
                                 <div>
@@ -530,7 +552,7 @@ function HistoryPage({
                                     className="details-link"
                                     href={entry.explorerLink}
                                     target="_blank"
-                                    rel="noreferrer"
+                                    rel="noopener noreferrer"
                                   >
                                     View on Stellar Expert
                                   </a>
