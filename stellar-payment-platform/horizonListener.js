@@ -342,6 +342,126 @@ const syncWatchedAccounts = async () => {
 };
 
 // ---------------------------------------------------------------------------
+// Bounded ledger-range backfill
+// ---------------------------------------------------------------------------
+// Replays incoming payments for a set of accounts over an inclusive ledger
+// range (e.g. to cover an outage longer than the stored cursor). It never
+// reads or writes the live cursor, so it cannot move the stream position.
+// Only payments whose recipient (`to`) is the account being scanned are
+// dispatched, so each payment is dispatched once per run. Webhook deliveries
+// carry a deterministic event_id and BullMQ jobId, so re-running an
+// overlapping range does not enqueue a duplicate while the earlier job is
+// still retained.
+const MAX_BACKFILL_LEDGERS =
+  parseInt(process.env.MAX_BACKFILL_LEDGERS, 10) || 5000;
+const BACKFILL_PAGE_SIZE = 200;
+
+/**
+ * Derive the ledger sequence from a Horizon operation paging_token (TOID:
+ * ledger << 32 | tx_order << 12 | op_index).
+ *
+ * @param {string} pagingToken
+ * @returns {number}
+ */
+const ledgerFromPagingToken = (pagingToken) => {
+  if (!pagingToken || !/^\d+$/.test(String(pagingToken))) {
+    throw new Error(`Invalid paging_token in backfill: ${pagingToken}`);
+  }
+  return Number(BigInt(pagingToken) >> 32n);
+};
+
+/**
+ * Replay payments to `accounts` for the inclusive ledger range
+ * [fromLedger, toLedger], ascending, and dispatch them as webhooks.
+ *
+ * @param {object} options
+ * @param {string[]} options.accounts        Stellar public keys to scan.
+ * @param {number} options.fromLedger        First ledger (>= 1), inclusive.
+ * @param {number} options.toLedger          Last ledger, inclusive.
+ * @param {number} [options.maxLedgers]      Max span allowed (rejects larger).
+ * @param {object} [options.server]          Horizon server (defaults to shared).
+ * @param {Function} [options.dispatch]      Per-payment dispatcher.
+ * @returns {Promise<{scanned: number, dispatched: number}>}
+ * @throws {RangeError} on invalid or over-cap ledger ranges.
+ */
+const backfillLedgerRange = async ({
+  accounts,
+  fromLedger,
+  toLedger,
+  maxLedgers = MAX_BACKFILL_LEDGERS,
+  server = horizon,
+  dispatch = (payment) =>
+    dispatchPaymentWebhooks({ prisma, poolGetFn: poolGet, payment }),
+}) => {
+  if (!Array.isArray(accounts) || accounts.length === 0) {
+    throw new RangeError('Backfill requires a non-empty accounts array');
+  }
+  if (
+    !Number.isSafeInteger(fromLedger) ||
+    !Number.isSafeInteger(toLedger) ||
+    fromLedger < 1 ||
+    toLedger < fromLedger
+  ) {
+    throw new RangeError(
+      `Invalid backfill ledger range: ${fromLedger}..${toLedger}`,
+    );
+  }
+  const span = toLedger - fromLedger + 1;
+  if (span > maxLedgers) {
+    throw new RangeError(
+      `Backfill range of ${span} ledgers exceeds the cap of ${maxLedgers}`,
+    );
+  }
+
+  // Horizon TOIDs for ledger N start at N << 32; the cursor is exclusive, so
+  // step back one to include the first operation of fromLedger.
+  const startCursor = String((BigInt(fromLedger) << 32n) - 1n);
+
+  let scanned = 0;
+  let dispatched = 0;
+
+  for (const account of accounts) {
+    let page = await server
+      .payments()
+      .forAccount(account)
+      .order('asc')
+      .limit(BACKFILL_PAGE_SIZE)
+      .cursor(startCursor)
+      .call();
+
+    let pastRange = false;
+    while (!pastRange) {
+      const records = (page && page.records) || [];
+      if (records.length === 0) break;
+
+      for (const payment of records) {
+        const ledger = ledgerFromPagingToken(payment.paging_token);
+        if (ledger > toLedger) {
+          pastRange = true;
+          break;
+        }
+        if (ledger < fromLedger) continue;
+
+        scanned += 1;
+        if (payment.type !== 'payment' && payment.type_i !== 1) continue;
+        if (payment.to !== account) continue;
+
+        await dispatch(payment);
+        dispatched += 1;
+      }
+
+      if (pastRange) break;
+      page = await page.next();
+    }
+  }
+
+  logger.info(
+    `[${timestamp()}] Backfill ledgers ${fromLedger}..${toLedger} for ${accounts.length} account(s): scanned=${scanned} dispatched=${dispatched}`,
+  );
+  return { scanned, dispatched };
+};
+
+// ---------------------------------------------------------------------------
 // Graceful Shutdown
 // ---------------------------------------------------------------------------
 const shutdown = async () => {
@@ -421,4 +541,7 @@ module.exports = {
   reconnectDelay,
   scheduleReconnect,
   HORIZON_RECONNECT_MAX_MS,
+  backfillLedgerRange,
+  ledgerFromPagingToken,
+  MAX_BACKFILL_LEDGERS,
 };
