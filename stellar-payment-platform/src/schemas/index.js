@@ -307,6 +307,12 @@ const createApiKeyBodySchema = z
       .min(1, 'expires_in_hours must be at least 1')
       .max(8760, 'expires_in_hours must be at most 8760 (1 year)')
       .optional(),
+    rate_limit_per_minute: z
+      .number({ error: 'rate_limit_per_minute must be a number' })
+      .int({ error: 'rate_limit_per_minute must be an integer' })
+      .min(1, 'rate_limit_per_minute must be at least 1')
+      .max(100000, 'rate_limit_per_minute must be at most 100000')
+      .optional(),
   })
   .loose();
 

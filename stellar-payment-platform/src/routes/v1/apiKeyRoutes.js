@@ -89,7 +89,7 @@ module.exports = (redisClient) => {
  */
 router.post('/', requireAuth, requireJson, validateSchema({ body: createApiKeyBodySchema }), asyncHandler(async (req, res, next) => {
     try {
-      const { name, owner_id, scopes: scopesStr, expires_in_hours } = req.body;
+      const { name, owner_id, scopes: scopesStr, expires_in_hours, rate_limit_per_minute } = req.body;
 
       const scopes = scopesStr.split(',').map((s) => s.trim()).filter(Boolean);
       const rawKey = KEY_PREFIX + crypto.randomBytes(32).toString('hex');
@@ -108,6 +108,7 @@ router.post('/', requireAuth, requireJson, validateSchema({ body: createApiKeyBo
           keyPrefix,
           scopes: scopes.length > 0 ? scopes : ['read', 'write'],
           expiresAt,
+          rateLimit: rate_limit_per_minute ?? null,
         },
       });
 
@@ -123,6 +124,7 @@ router.post('/', requireAuth, requireJson, validateSchema({ body: createApiKeyBo
           owner_id: record.ownerId,
           scopes: record.scopes,
           expires_at: record.expiresAt,
+          rate_limit_per_minute: record.rateLimit,
           created_at: record.createdAt,
         },
         message: 'Save this API key securely. It will not be shown again.',
@@ -166,6 +168,7 @@ router.get('/', requireAuth, asyncHandler(async (req, res, next) => {
           revokedAt: true,
           revokedBy: true,
           lastUsedAt: true,
+          rateLimit: true,
           createdAt: true,
         },
       });
@@ -275,6 +278,7 @@ router.post('/:id/rotate', requireAuth, requireJson, validateSchema({ body: rota
             keyPrefix,
             scopes: oldRecord.scopes,
             expiresAt: oldRecord.expiresAt,
+            rateLimit: oldRecord.rateLimit,
           },
         }),
         prisma.apiKey.update({
@@ -299,6 +303,7 @@ router.post('/:id/rotate', requireAuth, requireJson, validateSchema({ body: rota
             owner_id: newRecord.ownerId,
             scopes: newRecord.scopes,
             expires_at: newRecord.expiresAt,
+            rate_limit_per_minute: newRecord.rateLimit,
             created_at: newRecord.createdAt,
           },
           old_key: {

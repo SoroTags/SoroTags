@@ -270,11 +270,18 @@ const apiKeyTier = async (req, res, next) => {
   next();
 };
 
+// Per-key quota: a key may carry its own requests-per-minute value
+// (`rate_limit_per_minute`); keys without one use the global authenticated
+// ceiling. Anonymous requests always use the anonymous ceiling.
+const requestLimitFor = (req) => {
+  if (!req.apiKeyRecord) return RATE_LIMIT_ANONYMOUS;
+  return req.apiKeyRecord.rateLimit ?? RATE_LIMIT_AUTHENTICATED;
+};
+
 const limiter = rateLimit({
   windowMs: RATE_LIMIT_WINDOW_MS,
-  // The effective limit depends on the tier; resolved per request below.
-  max: (req) =>
-    req.apiKeyRecord ? RATE_LIMIT_AUTHENTICATED : RATE_LIMIT_ANONYMOUS,
+  // The effective limit depends on the tier and per-key quota; resolved per request below.
+  max: requestLimitFor,
   // Use Redis-backed store when available
   store: redisClient
     ? new RedisStore({
@@ -306,13 +313,25 @@ const limiter = rateLimit({
     }
   },
   // #177 — Include Retry-After on 429 responses so clients know when to retry.
+  // Exhaustion response tells the client which quota it hit, how long the
+  // window is and when to retry, so integrators don't have to guess.
   handler: (req, res, next, options) => {
-    const retryAfter = Math.max(
+    const windowSeconds = Math.max(
       1,
       Math.ceil((options.windowMs || RATE_LIMIT_WINDOW_MS) / 1000),
     );
-    res.set("Retry-After", String(retryAfter));
-    res.status(options.statusCode).json(options.message);
+    const tier = req.apiKeyRecord ? "authenticated" : "anonymous";
+    res.set("Retry-After", String(windowSeconds));
+    res.status(options.statusCode).json(
+      errorBody("RATE_LIMITED", "Rate limit exceeded. Retry after the window resets.", {
+        details: {
+          tier,
+          limit: requestLimitFor(req),
+          window_seconds: windowSeconds,
+          retry_after_seconds: windowSeconds,
+        },
+      }),
+    );
   },
 });
 
