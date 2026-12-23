@@ -16,6 +16,7 @@ const ACTIVITY_ACTIONS = {
   USER_UNREGISTERED: 'user.unregistered',
   ALIAS_REMOVED: 'alias.removed',
   USER_TRANSFERRED: 'user.transferred',
+  USER_RENAMED: 'user.renamed',
   USER_BLOCKED: 'user.blocked',
   WEBHOOK_CREATED: 'webhook.created',
   WEBHOOK_DELETED: 'webhook.deleted',

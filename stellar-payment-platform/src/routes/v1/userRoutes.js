@@ -8,7 +8,11 @@ const {
 } = require("../../multisigner-verifier");
 const { poolGet, poolRun, poolAll, etagCache } = require("../../db");
 const { logger } = require("../../logger");
-const { transferAccount, removeOwnedAlias } = require("../../services/registrationService");
+const {
+  transferAccount,
+  removeOwnedAlias,
+  renameOwnedTag,
+} = require("../../services/registrationService");
 const { lookupCached, invalidateFederationCache } = require("../../cache");
 const federationCache = require("../../federationCache");
 const {
@@ -983,5 +987,89 @@ const removeAliasHandler = asyncHandler(async (req, res) => {
  */
 router.delete("/aliases/:username", removeAliasHandler);
 router.delete("/users/:username/alias", removeAliasHandler);
+
+/**
+ * @openapi
+ * /users/{username}/rename:
+ *   post:
+ *     tags:
+ *       - v1
+ *     summary: Rename an owned tag to a new local part on the same domain
+ *     description: >
+ *       Proves ownership with a signature over the message
+ *       `rename_to:<new full tag>:<current full tag>` (for example
+ *       `rename_to:bob*example.com:alice*example.com`), made with the account
+ *       key and passed as `signature` (or `X-Stellar-Signature`) together with
+ *       `signerAddress` (or `X-Stellar-Signer`). The new name is checked
+ *       against all existing tags, including soft-deleted ones, so a name
+ *       that is in use, or was ever used, is refused with 409.
+ *       The address and primary status are kept.
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [newUsername, signature]
+ *             properties:
+ *               newUsername:
+ *                 type: string
+ *                 description: New local part only (3-20 letters, numbers, hyphens)
+ *               signature:
+ *                 type: string
+ *               signerAddress:
+ *                 type: string
+ *     parameters:
+ *       - in: path
+ *         name: username
+ *         required: true
+ *         schema:
+ *           type: string
+ *           example: alice*example.com
+ *     responses:
+ *       200:
+ *         description: Tag renamed
+ *       400:
+ *         description: Invalid newUsername, or it equals the current name
+ *       401:
+ *         description: Signature verification failed
+ *       403:
+ *         description: Reserved name
+ *       404:
+ *         description: Tag not found
+ *       409:
+ *         description: New name is already taken (active or previously used)
+ */
+router.post(
+  "/users/:username/rename",
+  requireJson,
+  asyncHandler(async (req, res, next) => {
+    const { username } = req.params;
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const signature = body.signature ?? req.get("X-Stellar-Signature");
+    const signerAddress =
+      body.signerAddress ?? body.signer_address ?? req.get("X-Stellar-Signer");
+
+    const renamed = await renameOwnedTag({
+      username,
+      newUsername: body.newUsername,
+      signature,
+      signerAddress,
+      req,
+    });
+
+    invalidateFederationCache(renamed.previousUsername, renamed.address);
+    invalidateFederationCache(renamed.username, renamed.address);
+
+    return res.status(200).json({
+      ok: true,
+      username: renamed.username,
+      previous_username: renamed.previousUsername,
+      address: renamed.address,
+      is_primary: renamed.isPrimary,
+      renamed: true,
+    });
+  }),
+);
 
 module.exports = router;
