@@ -12,6 +12,8 @@ const { ApiError } = require('../../errors');
 const { logger } = require('../../logger');
 const { federationQuerySchema } = require('../../schemas');
 const { asyncHandler } = require('../../middleware/asyncHandler');
+const { requireJson } = require('../../middleware/requireJson');
+const { verifyFederationDomainOwnership } = require('../../services/federationDomainService');
 
 module.exports = (redisClient) => {
   const router = express.Router();
@@ -109,6 +111,49 @@ router.get(
       return next(dbError);
     }
   }),
+  );
+
+  /**
+   * @openapi
+   * /federation/domains/verify:
+   *   post:
+   *     tags:
+   *       - v1
+   *     description: >
+   *       Checks whether the custom federation domain is controlled by the
+   *       given account. Publish the returned `challenge.value` as a TXT record
+   *       at `challenge.name`, then call again. Stateless; nothing is stored.
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required: [domain, address]
+   *             properties:
+   *               domain:
+   *                 type: string
+   *                 example: example.com
+   *               address:
+   *                 type: string
+   *                 example: GAPUQZH3WZUXHEMUGZN5ZYU4D4GHCFEMOGUINU6MF345GBD2QXNYYIEQ
+   *     responses:
+   *       200:
+   *         description: Verification result
+   *       400:
+   *         description: Malformed domain or address
+   *       502:
+   *         description: DNS lookup could not complete
+   */
+  router.post(
+    '/federation/domains/verify',
+    requireJson,
+    asyncHandler(async (req, res) => {
+      const { domain, address } = req.body || {};
+      const result = await verifyFederationDomainOwnership({ domain, address });
+      res.set('Cache-Control', 'no-store');
+      res.json({ ok: true, ...result });
+    }),
   );
 
   return router;
