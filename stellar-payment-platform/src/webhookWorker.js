@@ -4,7 +4,7 @@ const net = require('net');
 const { Queue, Worker, UnrecoverableError } = require('bullmq');
 const { createRedisConnection } = require('./config/redis');
 const { logger } = require('./logger');
-const { decryptSecret } = require('./utils/webhookSecret');
+const { decryptSecret, activePreviousSecret } = require('./utils/webhookSecret');
 const {
   shouldFallbackToLocalRegistry,
   exponentialDelay,
@@ -80,6 +80,8 @@ const fetchWebhooksForAddress = async (prisma, poolGetFn, stellarAddress) => {
         username: true,
         url: true,
         secret: true,
+        previousSecret: true,
+        previousSecretExpiresAt: true,
         events: true,
         failingSince: true,
       },
@@ -88,7 +90,7 @@ const fetchWebhooksForAddress = async (prisma, poolGetFn, stellarAddress) => {
     if (!shouldFallbackToLocalRegistry(error)) throw error;
 
     const rows = await poolGetFn(
-      `SELECT w.id, w.username, w.url, w.secret, w.events, w.failing_since
+      `SELECT w.id, w.username, w.url, w.secret, w.previous_secret, w.previous_secret_expires_at, w.events, w.failing_since
        FROM webhooks w
        INNER JOIN username_registry u ON u.username = w.username
        WHERE u.address = $1`,
@@ -99,6 +101,8 @@ const fetchWebhooksForAddress = async (prisma, poolGetFn, stellarAddress) => {
       username: r.username,
       url: r.url,
       secret: r.secret,
+      previousSecret: r.previous_secret || null,
+      previousSecretExpiresAt: r.previous_secret_expires_at ? new Date(r.previous_secret_expires_at) : null,
       events: Array.isArray(r.events) ? r.events : (typeof r.events === 'string' ? JSON.parse(r.events || '[]') : ['*']),
       failingSince: r.failing_since ? new Date(r.failing_since) : null,
     }));
@@ -324,7 +328,7 @@ const assertSafeWebhookUrl = async (rawUrl, { lookup = dns.promises.lookup } = {
   }
 };
 
-const sendWebhook = async (url, payload, secret) => {
+const sendWebhook = async (url, payload, secret, previousSecret = null) => {
   // ── SSRF guard ─────────────────────────────────────────────────────────────
   // Reject non-HTTPS schemes and private/loopback IP targets before opening
   // any connection, so the worker cannot be used as an SSRF proxy.
@@ -340,27 +344,39 @@ const sendWebhook = async (url, payload, secret) => {
   }
   // ── end SSRF guard ─────────────────────────────────────────────────────────
 
+  // Stored secrets are encrypted at rest; sign with the plaintext key.
   const rawBody = JSON.stringify(payload);
   const timestamp = Math.floor(Date.now() / 1000).toString();
-  const signature = computeSignature(secret, timestamp, rawBody);
+  const signature = computeSignature(decryptSecret(secret), timestamp, rawBody);
+
+  const headers = {
+    'Content-Type': 'application/json',
+    // Canonical signature header — always sent, signed with the current secret.
+    'X-Webhook-Signature': signature,
+    // Deprecated alias kept for backward compatibility.
+    // Scheduled for removal in ${WEBHOOK_SIGNATURE_ALIAS_REMOVAL_VERSION}
+    // (${WEBHOOK_SIGNATURE_ALIAS_REMOVAL_DATE}). See docs/webhook-signature-verification.md.
+    [WEBHOOK_SIGNATURE_ALIAS_HEADER]: signature,
+    'X-Webhook-Timestamp': timestamp,
+    // Deprecation notice surfaced to the receiving server.
+    Deprecation: `X-Stellar-Tags-Signature; removal-version=${WEBHOOK_SIGNATURE_ALIAS_REMOVAL_VERSION}; removal-date=${WEBHOOK_SIGNATURE_ALIAS_REMOVAL_DATE}`,
+  };
+  // During a rotation overlap window the replaced secret signs a second header,
+  // so merchants that have not yet switched keep verifying successfully.
+  if (previousSecret) {
+    headers['X-Webhook-Previous-Signature'] = computeSignature(
+      decryptSecret(previousSecret),
+      timestamp,
+      rawBody,
+    );
+  }
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), WEBHOOK_TIMEOUT_MS);
   try {
     const response = await fetch(url, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        // Canonical signature header — always sent.
-        'X-Webhook-Signature': signature,
-        // Deprecated alias kept for backward compatibility.
-        // Scheduled for removal in ${WEBHOOK_SIGNATURE_ALIAS_REMOVAL_VERSION}
-        // (${WEBHOOK_SIGNATURE_ALIAS_REMOVAL_DATE}). See docs/webhook-signature-verification.md.
-        [WEBHOOK_SIGNATURE_ALIAS_HEADER]: signature,
-        'X-Webhook-Timestamp': timestamp,
-        // Deprecation notice surfaced to the receiving server.
-        Deprecation: `X-Stellar-Tags-Signature; removal-version=${WEBHOOK_SIGNATURE_ALIAS_REMOVAL_VERSION}; removal-date=${WEBHOOK_SIGNATURE_ALIAS_REMOVAL_DATE}`,
-      },
+      headers,
       body: rawBody,
       signal: controller.signal,
       redirect: 'manual',
@@ -501,13 +517,36 @@ const markWebhookEventDeadLetter = async (prisma, webhook, payload, error) => {
   }
 };
 
+// Retries reuse the job data captured at enqueue time, which can predate a
+// secret rotation. Re-read the current signing secrets so a retry is signed
+// the same way as the first attempt. Falls back to the job data if the row
+// cannot be read (e.g. deleted or local-registry mode).
+const resolveSigningSecrets = async (prisma, webhook) => {
+  try {
+    const row = await prisma.webhook.findFirst({
+      where: { id: webhook.id },
+      select: { secret: true, previousSecret: true, previousSecretExpiresAt: true },
+    });
+    if (row) return row;
+  } catch (error) {
+    logger.warn(`[webhook-worker] Using job-captured secret for webhook ${webhook.id}: ${error.message}`);
+  }
+  return webhook;
+};
+
 const processWebhookJob = async (job, { prisma, poolRunFn }) => {
   const { webhook, payload } = job.data;
   const now = new Date();
   const webhookEventId = await recordWebhookEventAttempt(prisma, webhook, payload);
 
   try {
-    await sendWebhook(webhook.url, payload, webhook.secret);
+    const signing = await resolveSigningSecrets(prisma, webhook);
+    await sendWebhook(
+      webhook.url,
+      payload,
+      signing.secret,
+      activePreviousSecret(signing, now),
+    );
   } catch (error) {
     await prisma.webhookEvent.update({
       where: { id: webhookEventId },

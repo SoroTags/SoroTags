@@ -33,6 +33,21 @@ After the removal date, deliveries will include only `X-Webhook-Signature`. Inte
 
 When a merchant request is observed using only the alias header, the platform emits a deprecation warning in its logs to help identify integrations that still need to migrate.
 
+## Rotating the Signing Secret
+
+Call `POST /webhooks/:id/rotate-secret` (authenticated like `DELETE /webhooks/:id`) to issue a new signing secret. The new secret is returned once, along with `previous_secret_expires_at`.
+
+For 24 hours after a rotation (until `previous_secret_expires_at`):
+
+- `X-Webhook-Signature` is signed with the **new** secret.
+- `X-Webhook-Previous-Signature` is also sent, signed with the **old** secret.
+
+Update your verifier to the new secret and check `X-Webhook-Signature`. Merchants that have not switched yet can keep checking `X-Webhook-Previous-Signature` with the old secret, so no deliveries are missed. After the window closes the header is no longer sent.
+
+Rotation is rejected with `409` while a previous secret is still in its overlap window. Delete and re-create the webhook if you need to invalidate the old secret immediately.
+
+Retries of an in-flight delivery are signed with the webhook's current secret. Dead-letter replays use the secret captured when the entry was moved to the DLQ.
+
 ## Verifying a Signature
 
 1. Read the raw request body **before** any JSON parsing or middleware that may mutate it.
