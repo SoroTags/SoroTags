@@ -304,6 +304,24 @@ trusting the payload.
 See [docs/webhook-signature-verification.md](docs/webhook-signature-verification.md)
 for step-by-step verification examples in Node.js, Python, and Go.
 
+## Ownership proofs for sensitive actions
+
+Creating or deleting a webhook, and removing an alias (`DELETE /aliases/:username`
+or `DELETE /users/:username/alias`), require a fresh wallet ownership proof:
+
+- Sign the message `<operation>:<username>:<issuedAt>` with the account key, where
+  `operation` is `webhook` by default (or `remove_alias` for alias removal),
+  `username` is the normalized lowercase name, and `issuedAt` is the current Unix
+  time in milliseconds.
+- Send `issuedAt`, `signature` (base64) and `signerAddress` in the JSON body, or
+  `X-Proof-Issued-At`, `X-Stellar-Signature` and `X-Stellar-Signer` headers for
+  alias removal.
+- A proof is valid for 5 minutes and may be up to 60 seconds ahead of the server
+  clock. Older proofs return `401`; sign a new one to renew. A missing `issuedAt`
+  returns `400`.
+
+Signatures without a timestamp (`<operation>:<username>`) are no longer accepted.
+
 ## Tests
 
 ```bash
@@ -571,9 +589,9 @@ Returns the caller's own activity trail: registrations, transfers,
 unregistrations, webhook creation and deletion, and blocks applied to their
 address.
 
-Ownership is proven the same way the webhook endpoints prove it. Sign the
-message `activity:<username>` with the account key and send the base64
-signature:
+Ownership is proven by signing the message `activity:<username>` with the account
+key and sending the base64 signature. Unlike the webhook and alias endpoints,
+this proof carries no `issuedAt` (see [Ownership proofs](#ownership-proofs-for-sensitive-actions)):
 
 ```bash
 curl "http://localhost:5000/users/ada*localhost/activity?limit=20" \

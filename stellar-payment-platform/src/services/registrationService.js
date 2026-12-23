@@ -159,10 +159,11 @@ async function removeAlias(username, req) {
  * @param {string} params.username
  * @param {string|string[]} params.signature
  * @param {string} [params.signerAddress]
+ * @param {number|string} [params.issuedAt] Unix ms when the proof was signed (must be fresh)
  * @param {object} [params.req]
  * @returns {Promise<{username: string, address: string, isPrimary: false, removed: true}>}
  */
-async function removeOwnedAlias({ username, signature, signerAddress, req }) {
+async function removeOwnedAlias({ username, signature, signerAddress, issuedAt, req }) {
   if (!username || typeof username !== 'string' || !username.trim()) {
     throw new ApiError('INVALID_INPUT', 'Username is required');
   }
@@ -172,6 +173,7 @@ async function removeOwnedAlias({ username, signature, signerAddress, req }) {
     username: normalizedUsername,
     signature,
     signerAddress,
+    issuedAt,
     operation: 'remove_alias',
   });
 

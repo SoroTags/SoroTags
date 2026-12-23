@@ -29,6 +29,7 @@ const authenticateWebhookCall = (req) =>
     username: req.body?.username,
     signature: req.body?.signature,
     signerAddress: req.body?.signerAddress,
+    issuedAt: req.body?.issuedAt,
     operation: typeof req.body?.operation === 'string' ? req.body.operation : 'webhook',
   });
 

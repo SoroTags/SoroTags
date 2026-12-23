@@ -939,11 +939,13 @@ const removeAliasHandler = asyncHandler(async (req, res) => {
   const body = req.body && typeof req.body === "object" ? req.body : {};
   const signature = body.signature ?? req.get("X-Signature");
   const signerAddress = body.signerAddress ?? body.signer_address ?? req.get("X-Signer-Address");
+  const issuedAt = body.issuedAt ?? req.get("X-Proof-Issued-At");
 
   const removed = await removeOwnedAlias({
     username,
     signature,
     signerAddress,
+    issuedAt,
     req,
   });
 
