@@ -1,4 +1,4 @@
-const HEADERS = ['id', 'timestamp', 'direction', 'counterparty', 'amount', 'asset', 'status', 'type', 'transactionHash'];
+const HEADERS = ['id', 'timestamp', 'direction', 'counterparty', 'amount', 'asset', 'status', 'type', 'transactionHash', 'memo'];
 
 /** Quote a cell and neutralise spreadsheet formula injection. */
 export function csvCell(value) {
@@ -11,7 +11,7 @@ export function csvCell(value) {
 /** Build CSV text from history rows. Timestamps and amounts stay machine readable. */
 export function buildHistoryCsv(entries) {
   const lines = entries.map((e) =>
-    [e.id, e.createdAt, e.direction, e.counterparty, e.amount, e.asset, e.status, e.type, e.transactionHash]
+    [e.id, e.createdAt, e.direction, e.counterparty, e.amount, e.asset, e.status, e.type, e.transactionHash, e.memo]
       .map(csvCell)
       .join(','),
   );

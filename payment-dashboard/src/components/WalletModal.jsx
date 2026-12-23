@@ -10,6 +10,8 @@ import { walletKit } from '../views/shared';
  * @typedef {Object} WalletModalProps
  * @property {(wallet: SupportedWallet) => void} onSelect - Called with an installed wallet the user picked.
  * @property {() => void} onClose - Called when the user dismisses the dialog.
+ * @property {() => void} [onDisconnect] - Called when the user disconnects the connected wallet.
+ * @property {boolean} [isConnected] - Whether a wallet is currently connected.
  */
 
 /**
@@ -19,7 +21,7 @@ import { walletKit } from '../views/shared';
  *
  * @param {WalletModalProps} props
  */
-function WalletModal({ onSelect, onClose }) {
+function WalletModal({ onSelect, onClose, onDisconnect, isConnected = false }) {
   /** @type {[SupportedWallet[] | null, (wallets: SupportedWallet[]) => void]} */
   const [wallets, setWallets] = useState(null);
 
@@ -47,6 +49,13 @@ function WalletModal({ onSelect, onClose }) {
       return;
     }
     onSelect(wallet);
+  };
+
+  const handleDisconnect = () => {
+    if (onDisconnect) {
+      onDisconnect();
+    }
+    onClose();
   };
 
   return (
@@ -98,6 +107,18 @@ function WalletModal({ onSelect, onClose }) {
             </li>
           ))}
         </ul>
+      )}
+
+      {isConnected && onDisconnect && (
+        <div style={{ marginTop: '16px' }}>
+          <button
+            type="button"
+            onClick={handleDisconnect}
+            style={{ width: '100%' }}
+          >
+            Disconnect Wallet
+          </button>
+        </div>
       )}
     </Dialog>
   );

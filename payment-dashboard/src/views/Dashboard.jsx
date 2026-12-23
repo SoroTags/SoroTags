@@ -15,6 +15,8 @@ import { useRecentAddresses } from '../useRecentAddresses';
 import { useSubmitLock } from '../hooks/useSubmitLock';
 import PaymentReviewStep from '../components/PaymentReviewStep';
 import FirstRunGuide from '../components/FirstRunGuide';
+import TransactionReceipt from '../components/TransactionReceipt';
+import { prefStore } from '../prefStore';
 import {
   API_BASE,
   NAV_STORAGE_KEY,
@@ -26,6 +28,60 @@ import {
   useNavState,
   useWalletMenu,
 } from './shared';
+
+const DRAFT_STORAGE_KEY = 'stellar-tags:payment-draft';
+
+/**
+ * Read the persisted payment draft, tolerating corrupt or partial payloads.
+ * @returns {{ recipient: string, amount: string, asset: string, memo: string }}
+ */
+function loadPaymentDraft() {
+  const empty = { recipient: '', amount: '', asset: '', memo: '' };
+  try {
+    const raw = prefStore.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return empty;
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return empty;
+    }
+    return {
+      recipient: typeof parsed.recipient === 'string' ? parsed.recipient : '',
+      amount: typeof parsed.amount === 'string' ? parsed.amount : '',
+      asset: typeof parsed.asset === 'string' ? parsed.asset : '',
+      memo: typeof parsed.memo === 'string' ? parsed.memo : '',
+    };
+  } catch {
+    return empty;
+  }
+}
+
+/**
+ * Persist the payment draft, or remove it when every field is empty.
+ * @param {{ recipient: string, amount: string, asset: string, memo: string }} draft
+ */
+function savePaymentDraft(draft) {
+  try {
+    const hasContent = Boolean(
+      draft.recipient.trim() || draft.amount.trim() || draft.asset.trim() || draft.memo.trim(),
+    );
+    if (!hasContent) {
+      prefStore.removeItem(DRAFT_STORAGE_KEY);
+      return;
+    }
+    prefStore.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
+  } catch {
+    // Storage may be unavailable (private mode, quota); drafts are best-effort.
+  }
+}
+
+/** Remove any persisted payment draft. */
+function clearPaymentDraft() {
+  try {
+    prefStore.removeItem(DRAFT_STORAGE_KEY);
+  } catch {
+    // Ignore storage failures.
+  }
+}
 
 /**
  * @typedef {Object} DashboardProps
@@ -78,13 +134,17 @@ function Dashboard({
     setIsNavOpen(false)
     action()
   }
-  const [nameTag, setNameTag] = useState('')
+  const [initialDraft] = useState(loadPaymentDraft);
+  const [nameTag, setNameTag] = useState(initialDraft.recipient)
   const [showRecent, setShowRecent] = useState(false);
   const { recentAddresses, saveAddress, clearAddresses } = useRecentAddresses();
   /** @type {import('react').RefObject<HTMLInputElement>} */
   const recipientRef = useRef(null);
   const debouncedNameTag = useDebounce(nameTag, 300)
-  const [amount, setAmount] = useState('')
+  const [amount, setAmount] = useState(initialDraft.amount)
+  const [asset, setAsset] = useState(initialDraft.asset)
+  const [memo, setMemo] = useState(initialDraft.memo)
+  const [receipt, setReceipt] = useState(null)
   const [isProcessing, setIsProcessing] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [isReceiving, setIsReceiving] = useState(false)
@@ -291,7 +351,34 @@ function Dashboard({
     searchRecipient();
   }, [debouncedNameTag, userPublicKey]);
 
-  const walletGuard = useWalletChangeGuard({ hasDraft: Boolean(nameTag.trim() || amount) });
+  const hasPaymentDraft = useMemo(
+    () => Boolean(nameTag.trim() || amount.trim() || asset.trim() || memo.trim()),
+    [nameTag, amount, asset, memo],
+  );
+
+  // Persist the in-progress payment draft so it survives a reload.
+  useEffect(() => {
+    savePaymentDraft({ recipient: nameTag, amount, asset, memo });
+  }, [nameTag, amount, asset, memo]);
+
+  const walletGuard = useWalletChangeGuard({ hasDraft: hasPaymentDraft });
+
+  const handleDisconnect = async () => {
+    setIsWalletMenuOpen(false);
+    walletMenuTriggerRef.current?.focus();
+    const result = (await walletGuard.request('disconnect', onDisconnectWallet)) || { ok: true, held: true };
+    if (result.held) return;
+    displayMessage("Wallet disconnected.", "#1F2937", "#F3F4F6");
+  };
+
+  const handleDiscardDraft = () => {
+    setNameTag('');
+    setAmount('');
+    setAsset('');
+    setMemo('');
+    clearPaymentDraft();
+    displayMessage("Payment draft discarded.", "#1F2937", "#F3F4F6");
+  };
 
   const handleConnect = async () => {
     // Close the menu and park focus on its trigger first, so the wallet
@@ -380,6 +467,24 @@ function Dashboard({
         throw new Error(`Wallet signing failed: ${message}`, { cause: err });
       }
 
+      const txHash =
+        signedXdrResponse?.hash ||
+        signedXdrResponse?.signedTxXdr?.hash ||
+        assembledTransaction?.hash?.().toString?.() ||
+        '';
+      setReceipt({
+        hash: txHash,
+        amount: amountValue,
+        asset: asset.trim() || 'XLM',
+        recipient: recipientAddress || recipientInput,
+        timestamp: new Date().toISOString(),
+        status: 'submitted',
+      });
+      clearPaymentDraft();
+      setNameTag('');
+      setAmount('');
+      setAsset('');
+      setMemo('');
       toast.success("Payment submitted.", { id: toastId });
       displayMessage("Payment submitted successfully.", "#059669", "#D1FAE5");
     } catch (error) {
@@ -441,8 +546,8 @@ function Dashboard({
           {isWalletMenuOpen && (
             <div id="wallet-menu-dropdown" className="wallet-menu-dropdown">
               {isWalletConnected ? (
-                <button type="button" onClick={() => walletGuard.request('disconnect', onDisconnectWallet)}>
-                  Disconnect
+                <button type="button" onClick={handleDisconnect}>
+                  Disconnect Wallet
                 </button>
               ) : (
                 <button type="button" onClick={handleConnect}>
@@ -525,6 +630,28 @@ function Dashboard({
           inputMode="decimal"
         />
 
+        <label htmlFor="asset">Asset</label>
+        <input
+          id="asset"
+          value={asset}
+          onChange={(event) => setAsset(event.target.value)}
+          placeholder="XLM"
+        />
+
+        <label htmlFor="memo">Memo (optional)</label>
+        <input
+          id="memo"
+          value={memo}
+          onChange={(event) => setMemo(event.target.value)}
+          placeholder="Note for the recipient"
+        />
+
+        {hasPaymentDraft && (
+          <button type="button" onClick={handleDiscardDraft}>
+            Discard Draft
+          </button>
+        )}
+
         {/* aria-disabled instead of disabled keeps the button in the Tab
             order; handleSubmit refuses incomplete input with a message. */}
         <button
@@ -548,6 +675,10 @@ function Dashboard({
         </div>
       </form>
       {reviewOpen && <PaymentReviewStep recipient={nameTag} amount={amount} onCancel={() => setReviewOpen(false)} onConfirm={() => { setReviewOpen(false); submitLock.run(handleLookup); }} />}
+
+      {receipt && (
+        <TransactionReceipt receipt={receipt} onDismiss={() => setReceipt(null)} />
+      )}
 
       <section className="receive-panel">
         <h2>Receive</h2>

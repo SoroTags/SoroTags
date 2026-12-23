@@ -284,11 +284,13 @@ const [activeView, setActiveView] = useState('dashboard')
     }
   };
 
-  const handleDisconnectWallet = () => {
-    clearStoredWalletKey()
-    setUserPublicKey('')
+  const handleDisconnectWallet = useCallback(() => {
+    clearStoredWalletKey();
+    setUserPublicKey('');
     setBalance(null);
-  };
+    setBalanceError('');
+    setRegistrationState('unknown');
+  }, []);
 
   /** @type {[number | null, (value: number | null) => void]} */
   const [balance, setBalance] = useState(null);
@@ -448,7 +450,12 @@ const [activeView, setActiveView] = useState('dashboard')
         <ShortcutsModal onClose={() => setIsShortcutsOpen(false)} />
       )}
       {isWalletModalOpen && (
-        <WalletModal onSelect={handleWalletSelected} onClose={handleWalletModalClose} />
+        <WalletModal
+          onSelect={handleWalletSelected}
+          onClose={handleWalletModalClose}
+          connectedPublicKey={userPublicKey}
+          onDisconnect={handleDisconnectWallet}
+        />
       )}
     </>
   );

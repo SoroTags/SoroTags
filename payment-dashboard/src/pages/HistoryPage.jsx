@@ -74,6 +74,9 @@ export default function HistoryPage() {
               <span className="transaction-id">{tx.id}</span>
               <span className="transaction-amount">{tx.amount}</span>
               <span className="transaction-date">{tx.createdAt ?? tx.date}</span>
+              {tx.memo && (
+                <span className="transaction-memo">{tx.memo}</span>
+              )}
             </li>
           ))}
         </ul>
