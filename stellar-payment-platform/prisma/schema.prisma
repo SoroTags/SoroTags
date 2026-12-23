@@ -32,6 +32,10 @@ model User {
   createdAt DateTime  @default(now()) @map("created_at")
   flaggedAt DateTime? @map("flagged_at")
   deletedAt DateTime? @map("deleted_at")
+  // Renewal lifecycle: a tag stops resolving in federation lookups once
+  // expiresAt has passed and is brought back by POST /users/:username/renew.
+  // NULL means the tag predates expiry and never expires.
+  expiresAt DateTime? @map("expires_at")
   webhooks  Webhook[] // <-- add this line
   activity  ActivityLog[]
 

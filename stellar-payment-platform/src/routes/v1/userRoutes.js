@@ -9,6 +9,7 @@ const {
 const { poolGet, poolRun, poolAll, etagCache } = require("../../db");
 const { logger } = require("../../logger");
 const { transferAccount, removeOwnedAlias } = require("../../services/registrationService");
+const { computeTermExpiry } = require("../../services/renewalService");
 const { lookupCached, invalidateFederationCache } = require("../../cache");
 const federationCache = require("../../federationCache");
 const {
@@ -267,6 +268,7 @@ router.post(
           username: normalizedUsername,
           address,
           isPrimary,
+          expiresAt: computeTermExpiry(),
           ...(memoType && { memoType, memo }),
         },
       });
