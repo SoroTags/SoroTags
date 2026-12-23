@@ -673,8 +673,20 @@ const formatAsset = (payment) => {
   return `${payment.asset_code}:${payment.asset_issuer}`;
 };
 
+/**
+ * Settlement condition for `payment.received`: a payment only counts as settled
+ * when its transaction succeeded on-ledger. Horizon marks failed transactions
+ * with `transaction_successful: false`; those must never trigger a webhook.
+ * An absent flag is treated as settled to stay compatible with older payloads.
+ */
+const isPaymentSettled = (payment) => payment.transaction_successful !== false;
+
 const dispatchPaymentWebhooks = async ({ prisma, poolGetFn, payment, queue }) => {
   if (!payment || (payment.type !== 'payment' && payment.type_i !== 1)) return;
+  if (!isPaymentSettled(payment)) {
+    logger.info(`[webhook-queue] Skipping unsettled payment tx=${payment.transaction_hash || 'unknown'}`);
+    return;
+  }
 
   const recipientAddress = payment.to;
   if (!recipientAddress) return;
