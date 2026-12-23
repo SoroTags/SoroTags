@@ -1,7 +1,12 @@
 'use strict';
 
 const { asyncHandler } = require('../../middleware/asyncHandler');
-const { listDLQEntries, replayFromDLQ } = require('../../webhookWorker');
+const {
+  listDLQEntries,
+  replayFromDLQ,
+  redriveFromDLQ,
+  MAX_DLQ_REDRIVE_BATCH,
+} = require('../../webhookWorker');
 
 module.exports = (router, adminAuth, getPrisma) => {
   // ── Dead Letter Queue (DLQ) ────────────────────────────────────────────
@@ -62,6 +67,44 @@ module.exports = (router, adminAuth, getPrisma) => {
               : null,
           })),
         });
+      } catch (error) {
+        return next(error);
+      }
+    }),
+  );
+
+  /**
+   * POST /admin/dlq/redrive
+   * Selectively replay specific dead-letter-queue entries.
+   * Body: { "ids": ["<dlq id>", ...] } — 1 to MAX_DLQ_REDRIVE_BATCH ids.
+   * Responds 200 with per-id results; one failed entry does not fail the batch.
+   */
+  router.post(
+    '/admin/dlq/redrive',
+    adminAuth,
+    asyncHandler(async (req, res, next) => {
+      const { prisma } = getPrisma();
+      const ids = req.body?.ids;
+
+      if (
+        !Array.isArray(ids) ||
+        ids.length === 0 ||
+        ids.length > MAX_DLQ_REDRIVE_BATCH ||
+        !ids.every((id) => typeof id === 'string' && id.trim() !== '')
+      ) {
+        return res.status(400).json({
+          error: `ids must be an array of 1 to ${MAX_DLQ_REDRIVE_BATCH} non-empty DLQ entry id strings.`,
+        });
+      }
+
+      try {
+        const summary = await redriveFromDLQ(
+          prisma,
+          async (sql, params) => [],
+          ids.map((id) => id.trim()),
+        );
+
+        return res.status(200).json({ ok: true, ...summary });
       } catch (error) {
         return next(error);
       }
