@@ -651,12 +651,13 @@ Streams transaction records from the database as a CSV or NDJSON download for ex
   - `limit` (optional) – positive integer row limit. When omitted, only the server cap applies.
   - `startDate` (optional) – `YYYY-MM-DD` inclusive lower bound on `createdAt`.
   - `endDate` (optional) – `YYYY-MM-DD` inclusive upper bound on `createdAt`.
-- **Headers:** `x-api-key` (required) – must match `ADMIN_API_KEY`.
+- **Headers:** `x-api-key` (required) – an API key with the `admin` role: the `ADMIN_API_KEY` value or a stored key whose scopes include `admin`.
 - **Returns:** `text/csv` or `application/x-ndjson` with a `Content-Disposition: attachment` header.
 - **Status Codes:**
   - `200 OK`: Stream started.
   - `400 Bad Request`: Invalid date format or `startDate` after `endDate`.
   - `401 Unauthorized`: Missing or invalid API key.
+  - `403 Forbidden`: Valid API key without the `admin` role.
 
 Records are fetched at most 500 at a time and written directly to the response. The export stops at the lower of `limit` and `ADMIN_EXPORT_MAX_ROWS` (default `1000000`). Configure the cap as a positive integer no greater than `2147483647`; invalid configuration fails closed with HTTP 500. Invalid limits return HTTP 400. A bounded one-row probe checks for additional matching records before streaming starts, so truncated downloads include `X-Truncated: true`; exports ending exactly at the boundary omit that header. JSON output remains newline-delimited (one object per line).
 
@@ -669,12 +670,13 @@ Returns historical payment routing statistics and aggregated volumes, fees, and 
   - `interval` (optional) – Alias for `groupBy`.
   - `weekStart` (optional) – Only meaningful with `groupBy=week`. `'monday'` (default) or `'sunday'`.
   - `assetCode` (optional) – Filter transactions by asset code (e.g., `XLM`, `USDC`).
-- **Headers:** `x-api-key` (required) – must match `ADMIN_API_KEY` (or pass `api_key` in query params).
+- **Headers:** `x-api-key` (required) – an API key with the `admin` role: the `ADMIN_API_KEY` value or a stored key whose scopes include `admin` (or pass `api_key` in query params).
 - **Returns:** JSON object containing `interval`, `startDate`, `endDate`, `summary` (`total_volume`, `total_fees`, `total_count`), and `data` array of periodic records (`[{ period, volume, fees, count }]`).
 - **Status Codes:**
   - `200 OK`: Statistics retrieved successfully.
   - `400 Bad Request`: Invalid date format, `startDate` after `endDate`, invalid `groupBy`, or invalid `weekStart`.
   - `401 Unauthorized`: Missing or invalid API key.
+  - `403 Forbidden`: Valid API key without the `admin` role.
 
 **Week boundaries:** with `groupBy=week`, periods are ISO weeks starting on
 Monday by default. Pass `weekStart=sunday` to group into Sunday-based weeks
@@ -686,11 +688,12 @@ Retrieves immutable audit trail records for mutating admin actions (`POST`, `PUT
 - **Query Parameters:**
   - `page` (optional) – Page number, default 1.
   - `limit` (optional) – Records per page, default 50, capped at 100.
-- **Headers:** `x-api-key` (required) – must match `ADMIN_API_KEY` (or pass `api_key` in query params).
+- **Headers:** `x-api-key` (required) – an API key with the `admin` role: the `ADMIN_API_KEY` value or a stored key whose scopes include `admin` (or pass `api_key` in query params).
 - **Returns:** JSON object with `success: true`, `count` (records on this page), `meta` (`{ total, page, limit, totalPages }`), and `data` array of audit records containing `action`, `method`, `path`, `userId`, `ipAddress`, `userAgent`, `statusCode`, `payload` (sensitive data redacted), and `createdAt`.
 - **Status Codes:**
   - `200 OK`: Audit logs retrieved successfully.
   - `401 Unauthorized`: Missing or invalid API key.
+  - `403 Forbidden`: Valid API key without the `admin` role.
 
 Mutating admin requests are intercepted by `auditLogMiddleware` and recorded asynchronously upon response completion. Sensitive keys (`password`, `secret`, `apiKey`, `token`, `signature`, `privateKey`, `seed`) are deeply redacted before persistence.
 

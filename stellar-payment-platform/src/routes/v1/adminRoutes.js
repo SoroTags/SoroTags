@@ -3,8 +3,10 @@
 /**
  * src/routes/v1/adminRoutes.js
  *
- * Admin-only endpoints.  All routes require the ADMIN_API_KEY header or
- * query parameter.
+ * Admin-only endpoints.  All routes require an API key with the `admin` role:
+ *  - the ADMIN_API_KEY value, or
+ *  - a stored, active API key whose scopes include `admin`.
+ * A valid key without the `admin` scope is rejected with 403.
  *
  * Routes
  *  POST /admin/block          – flag (soft-block) an address
@@ -12,6 +14,7 @@
  *  GET  /admin/stats/routing  – fetch historical payment routing statistics
  *  GET  /admin/audit-logs     – page through the admin audit trail
  */
+const crypto = require('crypto');
 const express = require('express');
 const registerAdminExport = require('./adminExport');
 const registerAdminDlqRoutes = require('./adminDlqRoutes');
@@ -47,13 +50,46 @@ module.exports = (redisClient) => {
     return require('../../../prismaClient');
   };
 
-  const adminAuth = (req, res, next) => {
+  const sha256 = (value) => crypto.createHash('sha256').update(value).digest();
+
+  // Hashing first gives timingSafeEqual the equal-length buffers it requires.
+  const matchesAdminEnvKey = (apiKey) => {
+    const adminKey = process.env.ADMIN_API_KEY;
+    return Boolean(adminKey) && crypto.timingSafeEqual(sha256(apiKey), sha256(adminKey));
+  };
+
+  // Authenticates the key, then checks the `admin` role. Unknown, revoked or
+  // expired keys get 401; a valid key without the `admin` scope gets 403.
+  // Store errors reach the error handler, so they deny access too.
+  const adminAuth = asyncHandler(async (req, res, next) => {
     const apiKey = req.headers['x-api-key'] || req.query.api_key;
-    if (!apiKey || apiKey !== process.env.ADMIN_API_KEY) {
+    if (typeof apiKey !== 'string' || !apiKey) {
       return res.status(401).json({ error: 'Unauthorized: Invalid or missing API key' });
     }
-    next();
-  };
+
+    if (matchesAdminEnvKey(apiKey)) {
+      return next();
+    }
+
+    const { prisma } = getPrisma();
+    const record = await prisma.apiKey.findUnique({
+      where: { keyHash: sha256(apiKey).toString('hex') },
+    });
+    if (
+      !record ||
+      record.revokedAt ||
+      (record.expiresAt && record.expiresAt <= new Date())
+    ) {
+      return res.status(401).json({ error: 'Unauthorized: Invalid or missing API key' });
+    }
+
+    if (!record.scopes.includes('admin')) {
+      return res.status(403).json({ error: 'Forbidden: admin role required' });
+    }
+
+    req.apiKeyRecord = record;
+    return next();
+  });
 
   registerAdminExport(router, adminAuth, getPrisma);
 
