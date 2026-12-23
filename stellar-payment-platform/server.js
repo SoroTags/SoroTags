@@ -388,18 +388,33 @@ const poolMonitor = schedulePoolMonitoring(prisma);
 // ---------------------------------------------------------------------------
 // #51 — ETag Caching Middleware for Federation Endpoint
 // ---------------------------------------------------------------------------
+// RFC 7232 §3.2: If-None-Match is a list of entity-tags compared weakly, or "*".
+const ifNoneMatchMatches = (headerValue, etag) => {
+  if (!headerValue) return false;
+  if (headerValue.trim() === "*") return true;
+  const opaque = (tag) => tag.trim().replace(/^W\//, "");
+  return headerValue
+    .split(",")
+    .some((candidate) => opaque(candidate) === opaque(etag));
+};
+
 const etagCache = (req, res, next) => {
   const originalJson = res.json.bind(res);
 
   res.json = (body) => {
+    // Only successful bodies are cacheable representations; error bodies
+    // (e.g. validation failures carrying a per-request correlationId) are sent as-is.
+    if (res.statusCode !== 200) {
+      return originalJson(body);
+    }
+
     const bodyString = JSON.stringify(body);
     const hash = crypto.createHash("sha256").update(bodyString).digest("hex");
     const etag = `"${hash}"`;
 
     res.set("ETag", etag);
 
-    const clientEtag = req.get("If-None-Match");
-    if (clientEtag && clientEtag === etag) {
+    if (ifNoneMatchMatches(req.get("If-None-Match"), etag)) {
       return res.status(304).end();
     }
 
@@ -574,10 +589,17 @@ app.get("/metrics", metricsAuth, async (req, res) => {
  *   get:
  *     tags:
  *       - v1
- *     description: GET /federation
+ *     description: GET /federation. Successful responses carry an ETag; send it back in If-None-Match to receive 304 Not Modified when the record is unchanged.
  *     responses:
  *       200:
  *         description: Success
+ *         headers:
+ *           ETag:
+ *             description: Hash of the JSON body; changes only when the record changes.
+ *             schema:
+ *               type: string
+ *       304:
+ *         description: Not modified. The If-None-Match header matched the current ETag (weak tags, comma-separated lists and "*" are accepted).
  */
 app.get(
   "/federation",
