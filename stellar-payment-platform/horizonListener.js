@@ -16,9 +16,11 @@ const { logger } = require('./src/logger');
 const { poolGet, poolRun } = require('./src/db');
 const {
   dispatchPaymentWebhooks,
+  dispatchOutboxEvent,
   startWebhookWorker,
   closeWebhookQueue,
 } = require('./src/webhookWorker');
+const { relayOutboxEvents } = require('./src/services/outboxService');
 const {
   horizon,
   createBreaker,
@@ -36,6 +38,7 @@ const HORIZON_URLS = {
 
 const HORIZON_URL = HORIZON_URLS[NETWORK] || HORIZON_URLS.testnet;
 const POLL_INTERVAL_MS = parseInt(process.env.POLL_INTERVAL_MS, 10) || 60000;
+const OUTBOX_RELAY_INTERVAL_MS = parseInt(process.env.OUTBOX_RELAY_INTERVAL_MS, 10) || 5000;
 
 // Reconnect backoff: base 1s, doubling per attempt, capped at this value.
 const HORIZON_RECONNECT_MAX_MS =
@@ -401,6 +404,27 @@ const main = async () => {
 
   // Start the durable Redis-backed webhook delivery worker.
   startWebhookWorker({ prisma, poolRunFn: poolRun });
+
+  // Drain transactional-outbox rows (#264) into the webhook queue. Skips a tick
+  // if the previous run is still going so slow publishes cannot pile up.
+  let relayRunning = false;
+  setInterval(async () => {
+    if (relayRunning) return;
+    relayRunning = true;
+    try {
+      await relayOutboxEvents(prisma, {
+        publish: (outboxEvent) => dispatchOutboxEvent({
+          prisma,
+          poolGetFn: poolGet,
+          outboxEvent,
+        }),
+      });
+    } catch (err) {
+      logger.error(`[outbox] Relay tick failed: ${err?.message || err}`);
+    } finally {
+      relayRunning = false;
+    }
+  }, OUTBOX_RELAY_INTERVAL_MS);
 
   // Periodically check for newly registered accounts
   setInterval(syncWatchedAccounts, POLL_INTERVAL_MS);

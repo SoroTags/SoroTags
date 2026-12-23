@@ -715,6 +715,44 @@ const dispatchPaymentWebhooks = async ({ prisma, poolGetFn, payment, queue }) =>
   }));
 };
 
+/**
+ * Fan out one transactional-outbox row (#264) to the recipient's webhooks.
+ *
+ * The event id is derived from the outbox row id, so re-publishing the same
+ * row after a crash maps to the same BullMQ job ids and is deduplicated.
+ * Rows without a recipient have nothing to deliver and resolve as published.
+ */
+const dispatchOutboxEvent = async ({ prisma, poolGetFn, outboxEvent, queue }) => {
+  const recipientAddress = outboxEvent?.payload?.to;
+  if (!recipientAddress) return;
+
+  const webhooks = await fetchWebhooksForAddress(prisma, poolGetFn, recipientAddress);
+  if (!webhooks.length) return;
+
+  const createdAt = outboxEvent.createdAt instanceof Date
+    ? outboxEvent.createdAt
+    : new Date(outboxEvent.createdAt || Date.now());
+  const payload = {
+    event: outboxEvent.eventType,
+    event_id: `outbox-${outboxEvent.id}`,
+    timestamp: createdAt.toISOString(),
+    network: process.env.HORIZON_NETWORK || 'testnet',
+    data: outboxEvent.payload,
+  };
+
+  const deliveryQueue = queue || getWebhookQueue();
+  await Promise.all(webhooks.map(async (webhook) => {
+    if (!webhookEventMatches(webhook, payload.event)) {
+      logger.info(`[webhook-worker] Skipping webhook id=${webhook.id} url=${webhook.url} for event=${payload.event} due to subscription filter`);
+      return;
+    }
+    await enqueueWebhookDelivery(webhook, payload, deliveryQueue);
+    logger.info(
+      `[webhook-queue] Enqueued event=${payload.event_id} webhook=${webhook.id} recipient=${recipientAddress}`,
+    );
+  }));
+};
+
 const closeWebhookQueue = async () => {
   const resources = [webhookWorker, webhookQueue].filter(Boolean);
   await Promise.all(resources.map((resource) => resource.close()));
@@ -959,6 +997,7 @@ const replayFromDLQ = async (prisma, poolRunFn, dqlId) => {
 
 module.exports = {
   dispatchPaymentWebhooks,
+  dispatchOutboxEvent,
   enqueueWebhookDelivery,
   startWebhookWorker,
   closeWebhookQueue,
