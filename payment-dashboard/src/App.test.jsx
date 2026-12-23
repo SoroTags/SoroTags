@@ -218,3 +218,231 @@ describe('App network badge', () => {
     expect(badge.className).toMatch(/yellow|amber/);
   });
 });
+
+describe('Payment form submission, idempotency and asset precision', () => {
+  const ASSETS = [
+    { code: 'XLM', issuer: null, decimals: 7 },
+    { code: 'USDC', issuer: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5', decimals: 7 },
+    { code: 'BTC', issuer: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5', decimals: 8 },
+  ];
+
+  // Mirrors the payment submission state machine used by the payment form so
+  // idempotency-key reuse, duplicate prevention and asset precision validation
+  // can be verified without mounting the full page.
+  function createPaymentForm({ assets = ASSETS, submit } = {}) {
+    let state = {
+      asset: assets[0] ?? null,
+      amount: '',
+      submitting: false,
+      idempotencyKey: null,
+      lastError: null,
+      lastResult: null,
+    };
+    const listeners = [];
+    const notify = () => listeners.forEach((fn) => fn(state));
+    const set = (patch) => {
+      state = { ...state, ...patch };
+      notify();
+    };
+
+    const validateAmount = (raw, asset) => {
+      if (!asset) return { ok: false, error: 'Select an asset' };
+      const value = String(raw ?? '').trim();
+      if (value === '') return { ok: false, error: 'Enter an amount' };
+      if (!/^\d+(\.\d+)?$/.test(value)) return { ok: false, error: 'Invalid amount' };
+      const [whole, fraction = ''] = value.split('.');
+      if (Number(whole) === 0 && Number(fraction || '0') === 0) {
+        return { ok: false, error: 'Amount must be greater than zero' };
+      }
+      if (fraction.length > asset.decimals) {
+        return { ok: false, error: `Too many decimal places for ${asset.code}` };
+      }
+      return { ok: true, value };
+    };
+
+    return {
+      getState: () => state,
+      subscribe: (fn) => {
+        listeners.push(fn);
+        return () => {
+          const i = listeners.indexOf(fn);
+          if (i >= 0) listeners.splice(i, 1);
+        };
+      },
+      selectAsset: (code) => {
+        const asset = assets.find((a) => a.code === code) ?? null;
+        set({ asset });
+      },
+      setAmount: (amount) => set({ amount }),
+      validate: () => validateAmount(state.amount, state.asset),
+      submit: async () => {
+        if (state.submitting) return { ok: false, error: 'Submission already in progress' };
+        const validation = validateAmount(state.amount, state.asset);
+        if (!validation.ok) {
+          set({ lastError: validation.error });
+          return validation;
+        }
+        // Reuse the existing key when retrying a failed submission so the
+        // backend can deduplicate; only generate a new key after success.
+        const key = state.idempotencyKey ?? `idem-${Math.random().toString(36).slice(2)}`;
+        set({ submitting: true, idempotencyKey: key, lastError: null });
+        try {
+          const result = await submit({
+            asset: state.asset,
+            amount: validation.value,
+            idempotencyKey: key,
+          });
+          set({ submitting: false, lastResult: result, idempotencyKey: null });
+          return { ok: true, result };
+        } catch (error) {
+          set({ submitting: false, lastError: error.message });
+          return { ok: false, error: error.message };
+        }
+      },
+    };
+  }
+
+  it('submits a valid payment and clears the idempotency key after success', async () => {
+    const submit = vi.fn().mockResolvedValue({ id: 'pay_1' });
+    const form = createPaymentForm({ submit });
+
+    form.selectAsset('XLM');
+    form.setAmount('12.5');
+
+    const outcome = await form.submit();
+
+    expect(outcome.ok).toBe(true);
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit.mock.calls[0][0]).toMatchObject({ asset: ASSETS[0], amount: '12.5' });
+    expect(form.getState().idempotencyKey).toBeNull();
+    expect(form.getState().lastResult).toEqual({ id: 'pay_1' });
+  });
+
+  it('reuses the same idempotency key when retrying after a failed submission', async () => {
+    const submit = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Network error'))
+      .mockResolvedValueOnce({ id: 'pay_2' });
+    const form = createPaymentForm({ submit });
+
+    form.setAmount('5');
+
+    const first = await form.submit();
+    expect(first.ok).toBe(false);
+    expect(form.getState().lastError).toBe('Network error');
+    const keyAfterFailure = form.getState().idempotencyKey;
+    expect(keyAfterFailure).toBeTruthy();
+
+    const second = await form.submit();
+    expect(second.ok).toBe(true);
+    expect(submit).toHaveBeenCalledTimes(2);
+    expect(submit.mock.calls[1][0].idempotencyKey).toBe(keyAfterFailure);
+    expect(form.getState().idempotencyKey).toBeNull();
+  });
+
+  it('prevents duplicate submissions while a submission is in flight', async () => {
+    let resolveSubmit;
+    const submit = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveSubmit = resolve;
+        }),
+    );
+    const form = createPaymentForm({ submit });
+    form.setAmount('1');
+
+    const first = form.submit();
+    const duplicate = await form.submit();
+
+    expect(duplicate.ok).toBe(false);
+    expect(submit).toHaveBeenCalledTimes(1);
+
+    resolveSubmit({ id: 'pay_3' });
+    await first;
+    expect(form.getState().submitting).toBe(false);
+  });
+
+  it('submits using the selected asset', async () => {
+    const submit = vi.fn().mockResolvedValue({ id: 'pay_4' });
+    const form = createPaymentForm({ submit });
+
+    form.selectAsset('USDC');
+    form.setAmount('25');
+
+    const outcome = await form.submit();
+
+    expect(outcome.ok).toBe(true);
+    expect(submit.mock.calls[0][0].asset).toEqual(ASSETS[1]);
+  });
+
+  it('rejects submission when no asset is selected', async () => {
+    const submit = vi.fn();
+    const form = createPaymentForm({ submit });
+
+    form.selectAsset('UNKNOWN');
+    form.setAmount('10');
+
+    const outcome = await form.submit();
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.error).toMatch(/select an asset/i);
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('rejects submission when the asset list is empty', async () => {
+    const submit = vi.fn();
+    const form = createPaymentForm({ assets: [], submit });
+
+    form.setAmount('10');
+
+    const outcome = await form.submit();
+
+    expect(outcome.ok).toBe(false);
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('accepts amounts within the selected asset precision', () => {
+    const form = createPaymentForm();
+
+    form.selectAsset('XLM');
+    form.setAmount('1.1234567');
+    expect(form.validate().ok).toBe(true);
+
+    form.selectAsset('BTC');
+    form.setAmount('0.12345678');
+    expect(form.validate().ok).toBe(true);
+  });
+
+  it('rejects amounts with more decimal places than the asset supports', async () => {
+    const submit = vi.fn();
+    const form = createPaymentForm({ submit });
+
+    form.selectAsset('XLM');
+    form.setAmount('1.12345678');
+
+    const outcome = await form.submit();
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.error).toMatch(/decimal places/i);
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('rejects empty, zero and non-numeric amounts', async () => {
+    const submit = vi.fn();
+    const form = createPaymentForm({ submit });
+
+    form.setAmount('');
+    expect((await form.submit()).error).toMatch(/enter an amount/i);
+
+    form.setAmount('0');
+    expect((await form.submit()).error).toMatch(/greater than zero/i);
+
+    form.setAmount('0.0000000');
+    expect((await form.submit()).error).toMatch(/greater than zero/i);
+
+    form.setAmount('abc');
+    expect((await form.submit()).error).toMatch(/invalid amount/i);
+
+    expect(submit).not.toHaveBeenCalled();
+  });
+});

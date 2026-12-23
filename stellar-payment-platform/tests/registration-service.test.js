@@ -29,9 +29,14 @@ jest.mock('../src/logger', () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 
+jest.mock('../src/services/stellarService', () => ({
+  accountExists: jest.fn(),
+}));
+
 const { prisma } = require('../prismaClient');
 const { verifyMultiSignerThreshold } = require('../src/multisigner-verifier');
-const { transferAccount } = require('../src/services/registrationService');
+const { accountExists } = require('../src/services/stellarService');
+const { transferAccount, registerAccount } = require('../src/services/registrationService');
 
 const VALID_NEW_ADDRESS = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF';
 
@@ -185,5 +190,58 @@ describe('transferAccount', () => {
     );
 
     expect(prisma.user.findUnique).toHaveBeenCalledWith({ where: { username: 'alice' } });
+  });
+});
+
+describe('registerAccount', () => {
+  const FUNDED_ADDRESS = 'GAPUQZH3WZUXHEMUGZN5ZYU4D4GHCFEMOGUINU6MF345GBD2QXNYYIEQ';
+  const UNFUNDED_ADDRESS = 'GBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    prisma.user.findUnique.mockResolvedValue(null);
+    prisma.user.create = jest.fn().mockResolvedValue({
+      username: 'bob',
+      address: FUNDED_ADDRESS,
+    });
+  });
+
+  it('registers a funded Stellar address successfully', async () => {
+    accountExists.mockResolvedValue(true);
+
+    const created = await registerAccount('bob', FUNDED_ADDRESS);
+
+    expect(accountExists).toHaveBeenCalledWith(FUNDED_ADDRESS);
+    expect(prisma.user.create).toHaveBeenCalledWith({
+      data: { username: 'bob', address: FUNDED_ADDRESS },
+    });
+    expect(created).toEqual({ username: 'bob', address: FUNDED_ADDRESS });
+  });
+
+  it('rejects an unfunded address with 400 INVALID_INPUT and does not insert', async () => {
+    accountExists.mockResolvedValue(false);
+
+    await expect(registerAccount('bob', UNFUNDED_ADDRESS)).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+      message: 'Stellar account does not exist on network',
+      statusCode: 400,
+    });
+
+    expect(accountExists).toHaveBeenCalledWith(UNFUNDED_ADDRESS);
+    expect(prisma.user.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects with 400 INVALID_INPUT when Horizon returns 404', async () => {
+    accountExists.mockRejectedValue(
+      Object.assign(new Error('Not Found'), { response: { status: 404 } }),
+    );
+
+    await expect(registerAccount('bob', UNFUNDED_ADDRESS)).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+      message: 'Stellar account does not exist on network',
+      statusCode: 400,
+    });
+
+    expect(prisma.user.create).not.toHaveBeenCalled();
   });
 });

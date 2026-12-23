@@ -6,6 +6,7 @@ const { recordActivity, ACTIVITY_ACTIONS } = require('./activityService');
 const { authenticateUsernameOwner } = require('./ownershipService');
 const { normalizeNameTag } = require('../utils');
 const { ApiError } = require('../errors');
+const stellarService = require('./stellarService');
 
 async function transferAccount(username, oldAddress, newAddress, oldSignature, newSignature) {
   if (!username) {
@@ -28,6 +29,12 @@ async function transferAccount(username, oldAddress, newAddress, oldSignature, n
     const error = new Error('Invalid Stellar Public Key format for new address');
     error.statusCode = 400;
     throw error;
+  }
+
+  // The new address must exist on-chain before we point the username at it.
+  const newAddressExists = await stellarService.accountExists(newAddress);
+  if (!newAddressExists) {
+    throw new ApiError('INVALID_INPUT', 'Stellar account does not exist on network');
   }
 
   if (!oldSignature || !newSignature) {
@@ -221,8 +228,43 @@ async function removeOwnedAlias({ username, signature, signerAddress, req }) {
   };
 }
 
+/**
+ * Registers a username for a Stellar address after verifying that the address
+ * exists on-chain. Returns the created/updated user record.
+ *
+ * @param {object} params
+ * @param {string} params.username
+ * @param {string} params.address
+ * @param {boolean} [params.isPrimary]
+ * @returns {Promise<object>}
+ */
+async function registerUsername({ username, address, isPrimary = true }) {
+  if (!username || typeof username !== 'string' || !username.trim()) {
+    throw new ApiError('INVALID_INPUT', 'Username is required');
+  }
+  if (!address || !StrKey.isValidEd25519PublicKey(address)) {
+    throw new ApiError('INVALID_INPUT', 'Invalid Stellar Public Key format');
+  }
+
+  const normalizedUsername = normalizeNameTag(username).toLowerCase();
+
+  const exists = await stellarService.accountExists(address);
+  if (!exists) {
+    throw new ApiError('INVALID_INPUT', 'Stellar account does not exist on network');
+  }
+
+  return prisma.user.create({
+    data: {
+      username: normalizedUsername,
+      address,
+      isPrimary,
+    },
+  });
+}
+
 module.exports = {
   transferAccount,
   removeAlias,
   removeOwnedAlias,
+  registerUsername,
 };

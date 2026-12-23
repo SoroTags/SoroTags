@@ -4,7 +4,7 @@ import { useEffect, useRef } from 'react';
  * Confirmation step shown after the form is valid and before the wallet is
  * asked to authorize. Nothing is signed until the user presses Confirm.
  */
-export default function PaymentReviewStep({ recipient, amount, onConfirm, onCancel }) {
+export default function PaymentReviewStep({ recipient, amount, asset, onConfirm, onCancel }) {
   const confirmRef = useRef(null);
   useEffect(() => {
     confirmRef.current?.focus();
@@ -24,6 +24,8 @@ export default function PaymentReviewStep({ recipient, amount, onConfirm, onCanc
       <dl>
         <dt>Recipient</dt>
         <dd data-testid="review-recipient">{recipient}</dd>
+        <dt>Asset</dt>
+        <dd data-testid="review-asset">{asset}</dd>
         <dt>Amount</dt>
         <dd data-testid="review-amount">{amount}</dd>
       </dl>
