@@ -33,6 +33,14 @@ After the removal date, deliveries will include only `X-Webhook-Signature`. Inte
 
 When a merchant request is observed using only the alias header, the platform emits a deprecation warning in its logs to help identify integrations that still need to migrate.
 
+## Payload Schema Version
+
+Every webhook body includes a top-level `schema_version` string (currently `"1.0"`). It is part of the signed body, so it is covered by the signature and can be trusted once verification passes.
+
+- Additive changes (new optional fields) keep the same version. Ignore fields you do not recognise.
+- Breaking changes (renamed, removed, or re-typed fields) bump the major part. Receivers should reject or branch on versions they do not support.
+- Payloads replayed from the dead-letter queue keep the version they were created with. Events created before versioning was introduced have no `schema_version`; treat a missing value as `"1.0"`.
+
 ## Verifying a Signature
 
 1. Read the raw request body **before** any JSON parsing or middleware that may mutate it.

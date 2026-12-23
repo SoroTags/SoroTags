@@ -14,6 +14,11 @@ const {
   VALID_TRANSITIONS,
 } = require('./services/paymentIntentStateMachine');
 
+// Version of the JSON payload schema emitted in every webhook body. Bump the
+// major part for breaking changes to field names/shapes; additive fields keep
+// the same version. Included inside the signed body, so receivers can trust it.
+const WEBHOOK_PAYLOAD_SCHEMA_VERSION = '1.0';
+
 const WEBHOOK_TIMEOUT_MS = 10_000;
 const WEBHOOK_QUEUE_NAME = 'webhook-deliveries';
 const MAX_WEBHOOK_ATTEMPTS = 5;
@@ -683,6 +688,7 @@ const dispatchPaymentWebhooks = async ({ prisma, poolGetFn, payment, queue }) =>
   if (!webhooks.length) return;
 
   const payload = {
+    schema_version: WEBHOOK_PAYLOAD_SCHEMA_VERSION,
     event: 'payment.received',
     event_id: `${payment.transaction_hash || ''}-${payment.id || crypto.randomBytes(8).toString('hex')}`,
     timestamp: new Date().toISOString(),
@@ -737,6 +743,7 @@ const closeWebhookQueue = async () => {
  */
 const moveToDLQ = async (prisma, poolRunFn, webhook, lastError = null) => {
   const payload = {
+    schema_version: WEBHOOK_PAYLOAD_SCHEMA_VERSION,
     event: 'webhook.delivery_failed',
     event_id: `dlq-${webhook.id}-${crypto.randomBytes(8).toString('hex')}`,
     timestamp: new Date().toISOString(),
@@ -972,6 +979,7 @@ module.exports = {
   SSRF_ERROR_CODE,
   computeRetryDelay,
   WEBHOOK_TIMEOUT_MS,
+  WEBHOOK_PAYLOAD_SCHEMA_VERSION,
   WEBHOOK_QUEUE_NAME,
   MAX_WEBHOOK_ATTEMPTS,
   WEBHOOK_RETRY_BASE_MS,
