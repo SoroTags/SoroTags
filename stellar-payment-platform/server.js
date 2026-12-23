@@ -164,6 +164,9 @@ const corsOptions = {
   },
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization", "X-Request-ID", "X-Api-Key"],
+  // Let cross-origin clients read the correlation ID on successful responses
+  // (browsers hide non-safelisted response headers otherwise).
+  exposedHeaders: ["X-Correlation-ID", "X-Request-ID"],
   credentials: true,
   // Browser preflights must get 200 OK; some clients treat 204 as a failure.
   optionsSuccessStatus: 200,
