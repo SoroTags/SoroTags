@@ -82,7 +82,10 @@ module.exports = (redisClient) => {
  *   post:
  *     tags:
  *       - v1
- *     description: POST /
+ *     description: >-
+ *       Create an API key. Optional `expires_in_hours` (integer, 1-8760) sets
+ *       when the key expires; omit it for a key that never expires. Expired
+ *       keys are rejected with UNAUTHENTICATED.
  *     responses:
  *       200:
  *         description: Success
@@ -256,6 +259,12 @@ router.post('/:id/rotate', requireAuth, requireJson, validateSchema({ body: rota
 
       if (oldRecord.revokedAt) {
         return next(new ApiError('CONFLICT', 'API key is already revoked'));
+      }
+
+      // An expired key must not be rotated: the replacement would inherit the
+      // already-past expiresAt and be unusable from the moment it is issued.
+      if (oldRecord.expiresAt && oldRecord.expiresAt <= new Date()) {
+        return next(new ApiError('CONFLICT', 'API key has expired and cannot be rotated'));
       }
 
       // Generate new key
