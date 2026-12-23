@@ -66,8 +66,12 @@ module.exports = (redisClient) => {
       return next(new ApiError('UNAUTHENTICATED', 'API key has expired'));
     }
 
-    // Update lastUsedAt (fire-and-forget)
-    prisma.apiKey.update({ where: { id: record.id }, data: { lastUsedAt: new Date() } }).catch(() => {});
+    // Record lastUsedAt (fire-and-forget so auth latency is unaffected).
+    // A failed write must not fail the request, but it must not be silent either.
+    prisma.apiKey.update({ where: { id: record.id }, data: { lastUsedAt: new Date() } })
+      .catch((err) => {
+        logger.error({ apiKeyId: record.id, err: err && err.message }, 'Failed to record API key lastUsedAt');
+      });
 
     req.apiKeyRecord = record;
     next();
