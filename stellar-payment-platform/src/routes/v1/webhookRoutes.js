@@ -11,6 +11,7 @@ const { idempotencyMiddleware } = require('../../../middleware/idempotency');
 const { authenticateUsernameOwner } = require('../../services/ownershipService');
 const { ACTIVITY_ACTIONS, recordActivity } = require('../../services/activityService');
 const { encryptSecret } = require('../../utils/webhookSecret');
+const { SUPPORTED_WEBHOOK_EVENTS, findUnsupportedWebhookEvents } = require('../../services/webhookEvents');
 
 module.exports = (redisClient) => {
   const router = express.Router();
@@ -196,6 +197,15 @@ router.post('/webhooks', asyncHandler(async (req, res, next) => {
 
     if (!isValidWebhookUrl(rawUrl)) {
       return res.status(400).json({ error: 'Invalid webhook URL. Must be http or https.' });
+    }
+
+    // Reject unknown event names so a typo'd subscription fails loudly instead
+    // of silently never receiving anything.
+    const unsupportedEvents = findUnsupportedWebhookEvents(events);
+    if (unsupportedEvents.length > 0) {
+      return res.status(400).json({
+        error: `Unsupported webhook event(s): ${unsupportedEvents.join(', ')}. Supported events: ${SUPPORTED_WEBHOOK_EVENTS.join(', ')}, or '*'.`,
+      });
     }
 
     const secret = crypto.randomBytes(32).toString('hex');

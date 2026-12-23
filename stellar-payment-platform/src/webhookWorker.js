@@ -13,6 +13,8 @@ const {
   updatePaymentIntentStatus,
   VALID_TRANSITIONS,
 } = require('./services/paymentIntentStateMachine');
+const { getPaymentIntentEventName } = require('./services/webhookEvents');
+const { poolAll } = require('./db');
 
 const WEBHOOK_TIMEOUT_MS = 10_000;
 const WEBHOOK_QUEUE_NAME = 'webhook-deliveries';
@@ -445,7 +447,20 @@ const applyWebhookPaymentIntentStatus = async ({
     throw new Error(`Unknown payment intent status: ${nextStatus}`);
   }
 
-  return updatePaymentIntentStatus(prisma, paymentIntentId, nextStatus, data);
+  const intent = await updatePaymentIntentStatus(prisma, { id: paymentIntentId, to: nextStatus, data });
+
+  // The status change is already committed, so a fan-out failure must not
+  // fail the job (a retry would hit an illegal transition and land in the DLQ).
+  // It is logged instead; there is no outbox, so that event is not re-sent.
+  try {
+    await dispatchPaymentIntentWebhooks({ prisma, poolGetFn: poolAll, intent });
+  } catch (error) {
+    logger.error(
+      `[webhook-worker] Failed to enqueue payment-state webhooks for intent ${paymentIntentId}: ${error.message}`,
+    );
+  }
+
+  return intent;
 };
 
 const recordWebhookEventAttempt = async (prisma, webhook, payload) => {
@@ -702,6 +717,10 @@ const dispatchPaymentWebhooks = async ({ prisma, poolGetFn, payment, queue }) =>
     },
   };
 
+  await enqueueForSubscribers({ webhooks, payload, recipientAddress, queue });
+};
+
+const enqueueForSubscribers = async ({ webhooks, payload, recipientAddress, queue }) => {
   const deliveryQueue = queue || getWebhookQueue();
   await Promise.all(webhooks.map(async (webhook) => {
     if (!webhookEventMatches(webhook, payload.event)) {
@@ -713,6 +732,41 @@ const dispatchPaymentWebhooks = async ({ prisma, poolGetFn, payment, queue }) =>
       `[webhook-queue] Enqueued event=${payload.event_id} webhook=${webhook.id} recipient=${recipientAddress}`,
     );
   }));
+};
+
+/**
+ * Fans a payment-state event (payment.intent.*) out to the merchant that owns
+ * the intent (`intent.to`), honouring each webhook's `events` subscription.
+ * The event_id is derived from intent id + status, so re-applying the same
+ * transition maps to the same delivery job id and is not sent twice.
+ *
+ * The payload intentionally does NOT use the `data.payment_intent` key: the
+ * delivery worker treats that key as an inbound status instruction.
+ */
+const dispatchPaymentIntentWebhooks = async ({ prisma, poolGetFn, intent, queue }) => {
+  const eventName = getPaymentIntentEventName(intent?.status);
+  if (!eventName || !intent.to) return;
+
+  const webhooks = await fetchWebhooksForAddress(prisma, poolGetFn, intent.to);
+  if (!webhooks.length) return;
+
+  const payload = {
+    event: eventName,
+    event_id: `payment_intent-${intent.id}-${intent.status}`,
+    timestamp: new Date().toISOString(),
+    network: process.env.HORIZON_NETWORK || 'testnet',
+    data: {
+      payment_intent_id: intent.id,
+      external_id: intent.externalId ?? null,
+      status: intent.status,
+      from: intent.from ?? null,
+      to: intent.to,
+      amount: intent.amount ?? null,
+      asset: intent.asset ?? null,
+    },
+  };
+
+  await enqueueForSubscribers({ webhooks, payload, recipientAddress: intent.to, queue });
 };
 
 const closeWebhookQueue = async () => {
@@ -959,6 +1013,7 @@ const replayFromDLQ = async (prisma, poolRunFn, dqlId) => {
 
 module.exports = {
   dispatchPaymentWebhooks,
+  dispatchPaymentIntentWebhooks,
   enqueueWebhookDelivery,
   startWebhookWorker,
   closeWebhookQueue,
