@@ -3,19 +3,10 @@
 const { z } = require('zod');
 const { sanitized, clampedInt, paginationFields, cursorField, optionalLookupString } = require('./common');
 const { validateMemo } = require('../utils');
+const { usernamePolicy } = require('../config/usernamePolicy');
 
-const RESERVED_USERNAMES = [
-  'admin',
-  'root',
-  'support',
-  'system',
-  'stellar',
-  'api',
-  'help',
-  'superuser',
-  'administrator',
-];
-const RESERVED_USERNAME_MESSAGE = 'This username is reserved.';
+const RESERVED_USERNAMES = usernamePolicy.reservedNames;
+const RESERVED_USERNAME_MESSAGE = usernamePolicy.reservedMessage;
 
 // Memo types whose value has a fixed format the Stellar network enforces:
 // `id` is a uint64 and `hash` is 32 bytes, sent as 64 hex characters.
@@ -38,9 +29,9 @@ const registerBodySchema = z
     username: z
       .string({ error: 'username is required' })
       .trim()
-      .min(3, 'username must be between 3 and 20 characters')
-      .max(20, 'username must be between 3 and 20 characters')
-      .regex(/^[a-zA-Z0-9-]+$/, 'username must contain only letters, numbers, and hyphens')
+      .min(usernamePolicy.minLength, usernamePolicy.lengthMessage)
+      .max(usernamePolicy.maxLength, usernamePolicy.lengthMessage)
+      .regex(usernamePolicy.pattern, usernamePolicy.charsetMessage)
       .transform((username) => username.toLowerCase()),
     // Only required to be a non-empty string: StrKey in the handler is the
     // authoritative format check and answers 400 with a Stellar-specific

@@ -538,10 +538,14 @@ address is its primary; reverse (`type=id`) federation lookups resolve to it.
 - **Body Parameters (JSON):** 
   - `username` (string) - The desired username.
   - `address` (string) - The user's Stellar address.
+- **Username rules:** 3–20 characters (bare name, before `*domain`), letters,
+  numbers and hyphens only. Violations return `422 VALIDATION_FAILED`.
+  Bounds are set by `USERNAME_MIN_LENGTH` and `USERNAME_MAX_LENGTH` (max 64).
 - **Reserved usernames:** `admin`, `root`, `support`, `system`, `stellar`,
   `api`, `help`, `superuser`, and `administrator` are blocked
   case-insensitively and return HTTP `403` with error code `FORBIDDEN` and
-  message `This username is reserved.`.
+  message `This username is reserved.`. Deployments can block more names with
+  `USERNAME_RESERVED_EXTRA` (comma-separated, additive only).
 - **Returns:** A JSON object with registration details `{ ok: true, username, address, is_primary }`.
 - **Status Codes:**
   - `200 OK`: Registration successful.

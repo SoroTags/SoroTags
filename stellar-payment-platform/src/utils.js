@@ -8,7 +8,9 @@ const VALID_MEMO_TYPES = ['text', 'id', 'hash'];
 const MEMO_ID_RE = /^\d+$/;
 const MEMO_HASH_RE = /^[0-9a-fA-F]{64}$/;
 
-const RESERVED_NAMES = ['admin', 'root', 'support', 'system', 'stellar', 'api', 'help'];
+const { usernamePolicy } = require('./config/usernamePolicy');
+
+const RESERVED_NAMES = usernamePolicy.reservedNames;
 
 function maskIp(ip) {
   if (typeof ip !== 'string' || !ip) return null;
