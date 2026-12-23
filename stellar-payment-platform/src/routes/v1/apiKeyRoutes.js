@@ -34,6 +34,30 @@ module.exports = (redisClient) => {
     return crypto.timingSafeEqual(incoming, stored);
   };
 
+  // Records an API-key lifecycle event (created / rotated / revoked) in the
+  // audit_logs table. Only metadata is stored: never the raw key or its hash.
+  // Best-effort by design, matching src/middleware/auditLog.js: a failed audit
+  // write is logged but must not turn a completed key operation into an error.
+  const recordApiKeyAudit = async (req, { action, statusCode, details }) => {
+    try {
+      const userId = req.user?.sub ?? req.user?.id ?? 'anonymous';
+      await prisma.auditLog.create({
+        data: {
+          action,
+          method: req.method,
+          path: req.originalUrl.split('?')[0],
+          userId: String(userId),
+          ipAddress: req.ip || req.socket?.remoteAddress || 'unknown',
+          userAgent: req.headers['user-agent'] || null,
+          statusCode,
+          payload: JSON.stringify(details),
+        },
+      });
+    } catch (err) {
+      logger.error(`[Correlation ID: ${req.correlationId}] Failed to persist ${action} audit event`, err);
+    }
+  };
+
   // Middleware: require a valid API key in the request
   const requireApiKey = asyncHandler(async (req, res, next) => {
     const authHeader = req.headers.authorization;
@@ -112,6 +136,11 @@ router.post('/', requireAuth, requireJson, validateSchema({ body: createApiKeyBo
       });
 
       logger.info(`[Correlation ID: ${req.correlationId}] API key created: ${record.id} for owner ${owner_id}`);
+      await recordApiKeyAudit(req, {
+        action: 'API_KEY_CREATED',
+        statusCode: 201,
+        details: { apiKeyId: record.id, ownerId: owner_id, name: record.name, scopes: record.scopes, expiresAt: record.expiresAt },
+      });
 
       return res.status(201).json({
         success: true,
@@ -214,6 +243,11 @@ router.post('/:id/revoke', requireAuth, requireJson, validateSchema({ body: revo
       });
 
       logger.info(`[Correlation ID: ${req.correlationId}] API key revoked: ${id} by ${revoked_by}`);
+      await recordApiKeyAudit(req, {
+        action: 'API_KEY_REVOKED',
+        statusCode: 200,
+        details: { apiKeyId: id, ownerId: record.ownerId, revokedBy: revoked_by },
+      });
 
       return res.json({
         success: true,
@@ -287,6 +321,17 @@ router.post('/:id/rotate', requireAuth, requireJson, validateSchema({ body: rota
       ]);
 
       logger.info(`[Correlation ID: ${req.correlationId}] API key rotated: ${id} -> ${newRecord.id} (grace period: ${grace_period_hours}h)`);
+      await recordApiKeyAudit(req, {
+        action: 'API_KEY_ROTATED',
+        statusCode: 201,
+        details: {
+          oldApiKeyId: id,
+          newApiKeyId: newRecord.id,
+          ownerId: oldRecord.ownerId,
+          gracePeriodHours: grace_period_hours,
+          oldKeyGraceExpiresAt: graceExpiresAt,
+        },
+      });
 
       return res.status(201).json({
         success: true,
