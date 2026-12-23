@@ -1,13 +1,55 @@
 const { StrKey } = require('@stellar/stellar-sdk');
 const { prisma, withTransaction } = require('../../prismaClient');
-const { verifyMultiSignerThreshold } = require('../multisigner-verifier');
 const { logger } = require('../logger');
 const { recordActivity, ACTIVITY_ACTIONS } = require('./activityService');
-const { authenticateUsernameOwner } = require('./ownershipService');
+const { authenticateUsernameOwner, verifyFreighterSignedMessage } = require('./ownershipService');
 const { normalizeNameTag } = require('../utils');
 const { ApiError } = require('../errors');
 
-async function transferAccount(username, oldAddress, newAddress, oldSignature, newSignature) {
+// Ownership proofs for an address change must be signed recently. A proof
+// older than this window (or dated in the future beyond the clock-skew
+// allowance) is rejected so a signature captured earlier cannot be replayed.
+const TRANSFER_PROOF_MAX_AGE_MS = 5 * 60 * 1000;
+const TRANSFER_PROOF_MAX_SKEW_MS = 60 * 1000;
+
+/**
+ * The message both the current and the new address must sign (Freighter
+ * signMessage) to authorise a transfer. Binding the usernames, both addresses
+ * and the issue time means a proof cannot be reused for another account, another
+ * destination, or after it has gone stale.
+ */
+function transferProofMessage(username, oldAddress, newAddress, issuedAt) {
+  return `transfer_address:${username}:${oldAddress}:${newAddress}:${issuedAt}`;
+}
+
+/**
+ * Verifies that `signature` is a fresh Freighter-style Ed25519 signature by
+ * `address` over the transfer message. Key-only proofs are not accepted.
+ */
+function verifyTransferProof({ message, signature, address, label }) {
+  if (typeof signature !== 'string') {
+    const error = new Error(`${label} signature must be a base64 string`);
+    error.statusCode = 400;
+    throw error;
+  }
+  try {
+    verifyFreighterSignedMessage({
+      message,
+      signature,
+      signerAddress: address,
+      publicKey: address,
+    });
+  } catch (err) {
+    const isBadInput = err.statusCode === 400;
+    const error = new Error(
+      isBadInput ? err.message : `Signature verification failed for the ${label} address`,
+    );
+    error.statusCode = isBadInput ? 400 : 401;
+    throw error;
+  }
+}
+
+async function transferAccount(username, oldAddress, newAddress, oldSignature, newSignature, issuedAt) {
   if (!username) {
     const error = new Error('Username is required');
     error.statusCode = 400;
@@ -36,6 +78,30 @@ async function transferAccount(username, oldAddress, newAddress, oldSignature, n
     throw error;
   }
 
+  // Freshness: the proof must carry the time it was signed and be recent.
+  if (typeof issuedAt !== 'string') {
+    const error = new Error('issuedAt is required (ISO-8601 timestamp of the signed proof)');
+    error.statusCode = 400;
+    throw error;
+  }
+  const issuedAtMs = Date.parse(issuedAt);
+  if (!Number.isFinite(issuedAtMs)) {
+    const error = new Error('issuedAt must be a valid ISO-8601 timestamp');
+    error.statusCode = 400;
+    throw error;
+  }
+  const nowMs = Date.now();
+  if (issuedAtMs > nowMs + TRANSFER_PROOF_MAX_SKEW_MS) {
+    const error = new Error('issuedAt is in the future');
+    error.statusCode = 400;
+    throw error;
+  }
+  if (nowMs - issuedAtMs > TRANSFER_PROOF_MAX_AGE_MS) {
+    const error = new Error('Ownership proof has expired; sign a fresh transfer proof');
+    error.statusCode = 401;
+    throw error;
+  }
+
   // 1. Verify old address exists and matches username
   const user = await prisma.user.findUnique({
     where: { username: normalizedUsername }
@@ -53,25 +119,12 @@ async function transferAccount(username, oldAddress, newAddress, oldSignature, n
     throw error;
   }
 
-  // 2. Verify old signature against the current address
-  const oldVerification = await verifyMultiSignerThreshold(oldAddress, [oldSignature], {
-    operationType: 'management',
-  });
-  if (!oldVerification.success) {
-    const error = new Error(oldVerification.errorMessage || 'Signature verification failed for the current address');
-    error.statusCode = 401;
-    throw error;
-  }
-
-  // 3. Verify new signature against the new address
-  const newVerification = await verifyMultiSignerThreshold(newAddress, [newSignature], {
-    operationType: 'management',
-  });
-  if (!newVerification.success) {
-    const error = new Error(newVerification.errorMessage || 'Signature verification failed for the new address');
-    error.statusCode = 401;
-    throw error;
-  }
+  // 2 & 3. Both the current and the new address must sign the same fresh
+  //    transfer message. Signing proves control of the key; a bare signer key
+  //    (as the multisig threshold check accepts) proves nothing and is refused.
+  const message = transferProofMessage(normalizedUsername, oldAddress, newAddress, issuedAt);
+  verifyTransferProof({ message, signature: oldSignature, address: oldAddress, label: 'current' });
+  verifyTransferProof({ message, signature: newSignature, address: newAddress, label: 'new' });
 
   // 4. Atomically update the address in Prisma. The update is guarded by the
   //    expected current address so a concurrent transfer cannot silently

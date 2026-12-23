@@ -341,6 +341,13 @@ router.post(
   }),
 );
 
+// POST /users/:username/transfer
+// Body: { oldAddress, newAddress, oldSignature, newSignature, issuedAt }
+// Both oldSignature (current owner) and newSignature (new owner) must be
+// base64 Ed25519 signatures over the exact message:
+//   transfer_address:<username>:<oldAddress>:<newAddress>:<issuedAt>
+// issuedAt must be an ISO-8601 timestamp from the last 5 minutes (max 60s in
+// the future). Signer-key lists are not accepted as ownership proof.
 router.post("/users/:username/transfer", async (req, res, next) => {
   if (!req.is("application/json")) {
     return res
@@ -349,7 +356,7 @@ router.post("/users/:username/transfer", async (req, res, next) => {
   }
 
   const { username } = req.params;
-  const { oldAddress, newAddress, oldSignature, newSignature } = req.body;
+  const { oldAddress, newAddress, oldSignature, newSignature, issuedAt } = req.body;
 
   try {
     const normalizedUsername =
@@ -360,6 +367,7 @@ router.post("/users/:username/transfer", async (req, res, next) => {
       newAddress,
       oldSignature,
       newSignature,
+      issuedAt,
     );
 
     // Drop stale federation entries for the username and both addresses
