@@ -75,6 +75,20 @@ function verifyWebhook(rawBody, headers, secret) {
 }
 ```
 
+## Subscribed Events
+
+`POST /webhooks` accepts an optional `events` array. Omitting it, or passing `"*"`, subscribes to every event. Any other name must be one of the following, otherwise the request is rejected with `400`:
+
+| Event | Sent when |
+|---|---|
+| `payment.received` | A payment arrives at the merchant's address. |
+| `payment_intent.processing` | A payment intent moves to `PROCESSING`. |
+| `payment_intent.completed` | A payment intent moves to `COMPLETED`. |
+| `payment_intent.failed` | A payment intent moves to `FAILED`. |
+| `payment_intent.cancelled` | A payment intent moves to `CANCELLED`. |
+
+Payment-state events are sent to the webhooks registered for the intent's `to` address. Each intent status produces one event with a stable `event_id`, and the delivery job is keyed on that id, so a re-applied transition does not enqueue a second delivery while the first job is still retained. Their `data` object contains `payment_intent_id`, `external_id`, `status`, `from`, `to`, `amount` and `asset`.
+
 ## Migration Checklist
 
 - [ ] Update verification code to read `X-Webhook-Signature`.
