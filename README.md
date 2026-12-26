@@ -364,7 +364,8 @@ To ensure a seamless local developer installation requiring zero guesswork, plea
 - `HORIZON_NETWORK` - (Optional) Stellar network for the payment listener: `testnet` (default) or `public`.
 - `MULTISIGNER_HORIZON_TIMEOUT_MS` - (Optional) Milliseconds the multi-signer verifier waits for Horizon before failing with `UPSTREAM_ERROR`. Defaults to `5000`.
 - `METRICS_TOKEN` - (Optional) Bearer token required on `GET /metrics`. When unset, the endpoint only answers requests from `127.0.0.1` (see [`GET /metrics`](#get-metrics)).
-- `STELLAR_TAG_DOMAIN` - (Optional) Extra origin to add to the CORS allow-list.
+- `STELLAR_TAG_DOMAIN` - (Optional) The domain this server publishes a Stellar federation document for, as a bare host (`example.com`) or URL. `GET /.well-known/stellar.toml` then returns `FEDERATION_SERVER="https://<domain>/federation"`. When unset or invalid, that endpoint returns `404`. The raw value is also added to the CORS allow-list unchanged, so CORS matching only works if it is set to a full origin (e.g. `https://example.com`).
+- `FEDERATION_SERVER_URL` - (Optional) Overrides the `FEDERATION_SERVER` value served by `GET /.well-known/stellar.toml`.
 - `LOG_DIR` - (Optional) Directory for the rotating log files. Defaults to `stellar-payment-platform/logs`.
 - `LOG_LEVEL` - (Optional) Minimum level to record. Defaults to `info` in production and `debug` elsewhere.
 - `LOG_MAX_SIZE` - (Optional) Size at which the active log file rotates. Defaults to `20m`.

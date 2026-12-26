@@ -1469,13 +1469,36 @@ app.get("/.well-known/jwks.json", (_req, res) => {
  *     responses:
  *       200:
  *         description: Success
+ *       404:
+ *         description: No domain is configured (STELLAR_TAG_DOMAIN unset or invalid)
  */
-app.get("/.well-known/stellar.toml", (_req, res) => {
-  res.header("Access-Control-Allow-Origin", "*");
-  res.setHeader("Content-Type", "text/plain");
-  res.send(
-    `FEDERATION_SERVER="${process.env.FEDERATION_SERVER_URL || `https://${process.env.STELLAR_TAG_DOMAIN}/federation`}"\n`,
+app.get("/.well-known/stellar.toml", (_req, res, next) => {
+  // Accept STELLAR_TAG_DOMAIN as either a bare host (example.com) or a URL
+  // (https://example.com/); the scheme and trailing slash are stripped.
+  const configuredHost = (process.env.STELLAR_TAG_DOMAIN || "")
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/+$/, "");
+  const domainIsValid = /^[a-z0-9-]+(\.[a-z0-9-]+)*(:\d{1,5})?$/i.test(
+    configuredHost,
   );
+
+  const federationServer =
+    process.env.FEDERATION_SERVER_URL ||
+    (domainIsValid ? `https://${configuredHost}/federation` : null);
+
+  // Never publish "https://undefined/federation" or a value that could break
+  // out of the quoted TOML string.
+  if (!federationServer) {
+    return next(
+      new ApiError("NOT_FOUND", "stellar.toml is not configured for this domain."),
+    );
+  }
+
+  res.header("Access-Control-Allow-Origin", "*");
+  res.setHeader("Content-Type", "text/plain; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  res.send(`FEDERATION_SERVER="${federationServer}"\n`);
 });
 
 /**
