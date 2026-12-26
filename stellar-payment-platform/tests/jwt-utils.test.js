@@ -168,7 +168,7 @@ describe('jwt utils (configured keys)', () => {
       expect(next).not.toHaveBeenCalled();
     });
 
-    it('rejects an expired token with 401 and a specific message', () => {
+    it('rejects an expired token with 401 TOKEN_EXPIRED and suggests logging in again', () => {
       const token = jwtUtils.signToken({ username: 'bob' }, { expiresIn: '-10s' });
       const req = { headers: { authorization: `Bearer ${token}` } };
       const res = fakeRes();
@@ -176,22 +176,43 @@ describe('jwt utils (configured keys)', () => {
 
       jwtUtils.requireAuth(req, res, next);
 
-      expect(res.status).toHaveBeenCalledWith(401);
-      expect(res.json).toHaveBeenCalledWith({ error: 'Token has expired.' });
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(next.mock.calls[0][0]).toMatchObject({
+        code: 'TOKEN_EXPIRED',
+        statusCode: 401,
+        message: 'Your session has expired. Please log in again.',
+      });
+      expect(req.user).toBeUndefined();
     });
 
-    it('rejects an invalid token with 401 and a generic message', () => {
+    it('rejects a malformed token with 401 TOKEN_INVALID', () => {
       const req = { headers: { authorization: 'Bearer not-a-real-token' } };
       const res = fakeRes();
       const next = jest.fn();
 
       jwtUtils.requireAuth(req, res, next);
 
-      expect(res.status).toHaveBeenCalledWith(401);
-      expect(res.json).toHaveBeenCalledWith({ error: 'Invalid token.' });
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(next.mock.calls[0][0]).toMatchObject({ code: 'TOKEN_INVALID', statusCode: 401 });
     });
 
-    it('rejects a token with mismatched claims with 401 and UNAUTHENTICATED', () => {
+    it('rejects a tampered token with 401 TOKEN_INVALID', () => {
+      const [header, , signature] = jwtUtils.signToken({ username: 'bob' }).split('.');
+      const [, otherPayload] = jwtUtils.signToken({ username: 'mallory' }).split('.');
+      const req = {
+        headers: { authorization: `Bearer ${[header, otherPayload, signature].join('.')}` },
+      };
+      const res = fakeRes();
+      const next = jest.fn();
+
+      jwtUtils.requireAuth(req, res, next);
+
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(next.mock.calls[0][0]).toMatchObject({ code: 'TOKEN_INVALID', statusCode: 401 });
+      expect(req.user).toBeUndefined();
+    });
+
+    it('rejects a token with mismatched claims with 401 TOKEN_INVALID', () => {
       const tokenWrongIss = jwtUtils.signToken({ username: 'bob' }, { issuer: 'other-service' });
       const req = { headers: { authorization: `Bearer ${tokenWrongIss}` } };
       const res = fakeRes();
@@ -199,9 +220,8 @@ describe('jwt utils (configured keys)', () => {
 
       jwtUtils.requireAuth(req, res, next);
 
-      expect(res.status).toHaveBeenCalledWith(401);
-      expect(res.json).toHaveBeenCalledWith({ error: 'UNAUTHENTICATED' });
-      expect(next).not.toHaveBeenCalled();
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(next.mock.calls[0][0]).toMatchObject({ code: 'TOKEN_INVALID', statusCode: 401 });
     });
   });
 });

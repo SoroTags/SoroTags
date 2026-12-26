@@ -98,6 +98,27 @@ model Payment {
   @@map("payments")
 }
 
+// `routed` events emitted by the payment_router contract, indexed by the
+// Horizon listener so merchants can reconcile payments by memo.
+model PaymentEvent {
+  id              String   @id @default(uuid())
+  // "<transaction hash>-<operation index>-<event index>". Unique, because the
+  // sender's and the recipient's streams can both deliver the same payment.
+  eventId         String   @unique @map("event_id")
+  transactionHash String   @map("transaction_hash")
+  contractId      String   @map("contract_id")
+  fromAddress     String   @map("from_address")
+  toAddress       String   @map("to_address")
+  // i128 in the token's smallest unit, stored as text to keep full precision.
+  amount          String
+  memo            String?
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([toAddress, memo])
+  @@index([transactionHash])
+  @@map("payment_events")
+}
+
 // Dead-letter queue: holds webhook delivery attempts that have permanently
 // failed (exhausted all retries).  Admin endpoints can list and manually
 // replay individual entries so no critical event is lost.

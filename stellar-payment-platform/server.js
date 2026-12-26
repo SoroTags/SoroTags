@@ -108,6 +108,54 @@ const swaggerOptions = {
         url: "http://localhost:5000",
       },
     ],
+    components: {
+      schemas: {
+        Error: {
+          type: "object",
+          required: ["success", "error"],
+          properties: {
+            success: { type: "boolean", enum: [false] },
+            error: {
+              type: "object",
+              required: ["code", "message"],
+              properties: {
+                code: { type: "string" },
+                message: { type: "string" },
+              },
+            },
+            correlation_id: { type: "string" },
+          },
+        },
+      },
+      responses: {
+        TokenRejected: {
+          description:
+            "The JWT was rejected. `TOKEN_EXPIRED` means the session ended and the user should log in again; `TOKEN_INVALID` covers malformed, tampered or otherwise unverifiable tokens.",
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/Error" },
+              examples: {
+                TOKEN_EXPIRED: {
+                  value: {
+                    success: false,
+                    error: {
+                      code: "TOKEN_EXPIRED",
+                      message: "Your session has expired. Please log in again.",
+                    },
+                  },
+                },
+                TOKEN_INVALID: {
+                  value: {
+                    success: false,
+                    error: { code: "TOKEN_INVALID", message: "Invalid token." },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
   },
   apis: ["./server.js", "./src/routes/v1/*.js"],
 };
@@ -582,6 +630,25 @@ const registerLocalUser = async ({ username, address, isPrimary = false }) => {
  *     responses:
  *       200:
  *         description: Deployment metadata
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               required: [version, commitSha, contractId, nodeEnv]
+ *               properties:
+ *                 version:
+ *                   type: string
+ *                   description: Server version from package.json
+ *                   example: 1.0.0
+ *                 commitSha:
+ *                   type: string
+ *                   description: Commit the server was built from, or "unknown"
+ *                 contractId:
+ *                   type: string
+ *                   description: Configured payment router contract, or "unknown"
+ *                 nodeEnv:
+ *                   type: string
+ *                   example: production
  */
 app.get("/version", (_req, res) => {
   const packageJson = require("./package.json");

@@ -64,6 +64,9 @@ services:
       context: .
       dockerfile: Dockerfile
       target: backend
+      args:
+        # Reported by GET /version; "unknown" when unset.
+        COMMIT_SHA: ${COMMIT_SHA:-}
     ports:
       - "5000:5000"
     environment:

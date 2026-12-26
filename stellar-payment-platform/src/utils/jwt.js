@@ -15,6 +15,7 @@
 
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
+const { ApiError } = require('../errors');
 
 // ---------------------------------------------------------------------------
 // Key loading
@@ -144,6 +145,9 @@ function getJwks() {
 /**
  * Express middleware: extract and verify a Bearer JWT from the Authorization
  * header, attaching the decoded payload to `req.user`.
+ *
+ * Rejected tokens reach the error handler as TOKEN_EXPIRED or TOKEN_INVALID,
+ * so clients can tell when logging in again is all that is needed.
  */
 function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization || '';
@@ -155,19 +159,16 @@ function requireAuth(req, res, next) {
 
   try {
     req.user = verifyToken(token);
-    return next();
   } catch (err) {
     if (err.name === 'TokenExpiredError') {
-      return res.status(401).json({
-        error: 'TOKEN_EXPIRED',
-        message: 'Your session has expired. Please log in again.',
-      });
+      return next(
+        new ApiError('TOKEN_EXPIRED', 'Your session has expired. Please log in again.', { cause: err }),
+      );
     }
-    if (err.message === 'UNAUTHENTICATED' || err.code === 'UNAUTHENTICATED') {
-      return res.status(401).json({ error: 'TOKEN_INVALID', message: 'Invalid token.' });
-    }
-    return res.status(401).json({ error: 'TOKEN_INVALID', message: 'Invalid token.' });
+    return next(new ApiError('TOKEN_INVALID', 'Invalid token.', { cause: err }));
   }
+
+  return next();
 }
 
 module.exports = {

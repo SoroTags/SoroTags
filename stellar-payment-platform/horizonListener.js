@@ -23,6 +23,7 @@ const {
   horizon,
   createBreaker,
 } = require('./src/services/stellarService');
+const { storePaymentEvents } = require('./src/services/paymentEventService');
 
 // ---------------------------------------------------------------------------
 // Configuration
@@ -388,6 +389,20 @@ const watchAccount = (accountId, startCursor = 'now') => {
           if (closed) return;
           if (payment.type === 'payment' || payment.type_i === 1) {
             enqueuePaymentEvent(payment, accountId);
+          } else if (payment.type === 'invoke_host_function' || payment.type_i === 24) {
+            // Payments routed through the payment_router contract arrive as
+            // contract calls; their memo is only in the emitted event.
+            if (payment.paging_token) {
+              saveCursor(payment.paging_token);
+            }
+            reconnectAttempts.set(accountId, 0);
+
+            storePaymentEvents({ prisma, operation: payment }).catch((err) =>
+              logger.error(
+                { err },
+                `[${timestamp()}] ⚠️  Failed to store payment events for tx ${payment.transaction_hash}`,
+              ),
+            );
           }
         },
         onerror: (error) => handleDisconnect(error),

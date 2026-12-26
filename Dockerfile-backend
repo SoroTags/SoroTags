@@ -90,6 +90,11 @@ COPY --from=builder --chown=node:node /app/config ./config
 
 RUN chmod +x startup.sh
 
+# Commit the image was built from, reported by GET /version. Declared last so
+# a new commit does not invalidate the cached layers above.
+ARG COMMIT_SHA=""
+ENV COMMIT_SHA=$COMMIT_SHA
+
 USER node
 
 # curl is intentionally NOT installed; busybox wget ships with alpine and

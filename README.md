@@ -739,6 +739,11 @@ three octets and replaces the last with `xxx`, while IPv6 replaces its final
 group with `xxx`. This is a response-only transformation; stored audit records
 and application logs are unchanged.
 
+### `GET /version`
+Reports which build is running, to confirm a deployment or match an incident to a release.
+- **Returns:** `{ version, commitSha, contractId, nodeEnv }`. `commitSha` comes from `COMMIT_SHA` and `contractId` from `CONTRACT_ID`; each is `"unknown"` when unset.
+- **Status Codes:** `200 OK`.
+
 ### `GET /metrics`
 
 Prometheus scrape endpoint, served in the Prometheus text format. Exempt from the

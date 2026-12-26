@@ -13,6 +13,9 @@ services:
     autoDeployTrigger: commit
     plan: starter
     healthCheckPath: /health
+    # COMMIT_SHA (reported by GET /version) is not listed here because a fixed
+    # value would go stale. Docker services have no build command to set it in,
+    # so startup.sh fills it from Render's built-in RENDER_GIT_COMMIT.
     envVars:
       - key: NODE_ENV
         value: production
