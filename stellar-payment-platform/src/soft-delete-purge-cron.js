@@ -81,17 +81,42 @@ async function runSoftDeletePurge(prisma) {
  * @param {import('@prisma/client').PrismaClient} prisma
  */
 function scheduleSoftDeletePurgeJob(prisma) {
-  cron.schedule('0 0 * * *', async () => {
-    logger.info('[soft-delete-purge] Starting soft-delete purge…');
-    try {
-      const purged = await runSoftDeletePurge(prisma);
-      logger.info('[soft-delete-purge] Soft-delete purge complete', { purged });
-    } catch (err) {
-      logger.error('[soft-delete-purge] Soft-delete purge failed', { err: err.message });
-    }
+  let stopped = false;
+  let activeRun = null;
+
+  const task = cron.schedule('0 0 * * *', () => {
+    if (stopped) return Promise.resolve();
+    activeRun = (async () => {
+      logger.info('[soft-delete-purge] Starting soft-delete purge…');
+      try {
+        const purged = await runSoftDeletePurge(prisma);
+        logger.info('[soft-delete-purge] Soft-delete purge complete', { purged });
+      } catch (err) {
+        logger.error('[soft-delete-purge] Soft-delete purge failed', { err: err.message });
+      } finally {
+        activeRun = null;
+      }
+    })();
+    return activeRun;
   });
 
   logger.info('[soft-delete-purge] Daily soft-delete purge job scheduled (midnight)');
+
+  const stop = () => {
+    stopped = true;
+    if (task && typeof task.stop === 'function') {
+      task.stop();
+    }
+  };
+
+  const drain = async () => {
+    stop();
+    if (activeRun) {
+      await activeRun;
+    }
+  };
+
+  return { task, stop, drain };
 }
 
 module.exports = {

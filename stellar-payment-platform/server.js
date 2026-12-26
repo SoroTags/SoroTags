@@ -16,6 +16,10 @@ const { prisma, isPrismaConnectionError } = require("./prismaClient");
 const { scheduleCleanupJob } = require("./src/cleanup-cron");
 const { scheduleSoftDeletePurgeJob } = require("./src/soft-delete-purge-cron");
 const { schedulePoolMonitoring } = require("./src/db-pool-monitor");
+const {
+  createShutdownController,
+  resolveShutdownTimeoutMs,
+} = require("./src/gracefulShutdown");
 const { correlationId } = require("./middleware/correlation");
 const { idempotencyMiddleware } = require("./middleware/idempotency");
 const Filter = require("bad-words");
@@ -116,6 +120,12 @@ app.use(correlationId);
 app.use(pinoHttp({ logger, autoLogging: false })); // Use autoLogging: false if you want custom logs, or true if you want everything. PR says "Logs incoming HTTP requests", so let's enable it (default is true).
 app.disable("x-powered-by");
 app.use(securityMiddleware);
+const SHUTDOWN_TIMEOUT_MS = resolveShutdownTimeoutMs();
+const shutdownController = createShutdownController({
+  timeoutMs: SHUTDOWN_TIMEOUT_MS,
+  logger,
+});
+app.use(shutdownController.middleware());
 
 // #271 — One overall deadline per request (REQUEST_DEADLINE_MS, default 10s).
 // Replaces connect-timeout, which only flagged the request and did not stop
@@ -406,9 +416,12 @@ app.use(rejectNestedObjects);
 // Enable HTTP response compression for responses exceeding 1KB (1024 bytes)
 app.use(compression({ threshold: 1024 }));
 
-scheduleCleanupJob(prisma);
-scheduleSoftDeletePurgeJob(prisma);
+const cleanupJob = scheduleCleanupJob(prisma);
+const softDeletePurgeJob = scheduleSoftDeletePurgeJob(prisma);
 const poolMonitor = schedulePoolMonitoring(prisma);
+shutdownController.registerWorker("pool-monitor", poolMonitor);
+shutdownController.registerWorker("cleanup-cron", cleanupJob);
+shutdownController.registerWorker("soft-delete-purge-cron", softDeletePurgeJob);
 
 // ---------------------------------------------------------------------------
 // #51 — ETag Caching Middleware for Federation Endpoint
@@ -1550,44 +1563,13 @@ if (process.env.SENTRY_DSN) {
 app.use(notFoundHandler);
 app.use(buildErrorHandler(isPrismaConnectionError));
 
-const SHUTDOWN_TIMEOUT_MS =
-  parseInt(process.env.SHUTDOWN_TIMEOUT_MS, 10) || 10_000;
-let isShuttingDown = false;
-
-const gracefulShutdown = (server, prismaClient, signal, redis = null) => {
-  if (isShuttingDown) return;
-  isShuttingDown = true;
-
-  logger.info(`\nReceived ${signal}. Shutting down gracefully...`);
-
-  // Stop the pool monitor so it doesn't produce misleading warnings during
-  // the shutdown window.
-  poolMonitor.stop();
-
-  const timer = setTimeout(() => {
-    logger.error(
-      `Graceful shutdown timed out after ${SHUTDOWN_TIMEOUT_MS / 1000}s, forcing exit.`,
-    );
-    process.exit(1);
-  }, SHUTDOWN_TIMEOUT_MS);
-
-  server.close(async () => {
-    clearTimeout(timer);
-    try {
-      await prismaClient.$disconnect();
-    } catch (err) {
-      logger.error(err, "Error disconnecting Prisma during shutdown:");
-    }
-    if (redis) {
-      try {
-        await redis.quit();
-      } catch (err) {
-        logger.error(err, "Error disconnecting Redis during shutdown:");
-      }
-    }
-    process.exit(0);
-  });
-};
+const gracefulShutdown = (
+  server,
+  prismaClient,
+  signal,
+  redis = null,
+  options = {},
+) => shutdownController.shutdown(server, prismaClient, signal, redis, options);
 
 if (require.main === module) {
   const {
@@ -1645,4 +1627,10 @@ if (require.main === module) {
     });
 }
 
-module.exports = { app, gracefulShutdown, rejectNestedObjects, validateMemo };
+module.exports = {
+  app,
+  gracefulShutdown,
+  shutdownController,
+  rejectNestedObjects,
+  validateMemo,
+};

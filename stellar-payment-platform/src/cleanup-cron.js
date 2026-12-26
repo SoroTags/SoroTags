@@ -88,19 +88,44 @@ async function runCleanup(prisma) {
  * @param {import('@prisma/client').PrismaClient} prisma - A Prisma client.
  */
 function scheduleCleanupJob(prisma) {
+  let stopped = false;
+  let activeRun = null;
+
   // Cron expression: "0 0 * * 0" → runs at 00:00 every Sunday.
-  cron.schedule('0 0 * * 0', async () => {
-    logger.info('[cleanup-cron] Starting stale-account sweep…');
-    try {
-      const { pruned, flagged, dlqPruned } = await runCleanup(prisma);
-      const total = pruned + flagged + dlqPruned;
-      logger.info('[cleanup-cron] Sweep complete', { pruned, flagged, dlqPruned, total });
-    } catch (err) {
-      logger.error('[cleanup-cron] Sweep failed:', err.message);
-    }
+  const task = cron.schedule('0 0 * * 0', () => {
+    if (stopped) return Promise.resolve();
+    activeRun = (async () => {
+      logger.info('[cleanup-cron] Starting stale-account sweep…');
+      try {
+        const { pruned, flagged, dlqPruned } = await runCleanup(prisma);
+        const total = pruned + flagged + dlqPruned;
+        logger.info('[cleanup-cron] Sweep complete', { pruned, flagged, dlqPruned, total });
+      } catch (err) {
+        logger.error('[cleanup-cron] Sweep failed:', err.message);
+      } finally {
+        activeRun = null;
+      }
+    })();
+    return activeRun;
   });
 
   logger.info('[cleanup-cron] Weekly cleanup job scheduled (Sundays at midnight).');
+
+  const stop = () => {
+    stopped = true;
+    if (task && typeof task.stop === 'function') {
+      task.stop();
+    }
+  };
+
+  const drain = async () => {
+    stop();
+    if (activeRun) {
+      await activeRun;
+    }
+  };
+
+  return { task, stop, drain };
 }
 
 module.exports = { scheduleCleanupJob, runCleanup, STALE_THRESHOLD_DAYS };
