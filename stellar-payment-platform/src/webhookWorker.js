@@ -1030,6 +1030,41 @@ const replayFromDLQ = async (prisma, poolRunFn, dqlId) => {
   }
 };
 
+const MAX_DLQ_REDRIVE_BATCH = 100;
+
+/**
+ * Replay a caller-selected set of DLQ entries.
+ *
+ * Ids are de-duplicated so one entry is never delivered twice in the same
+ * request, and entries are replayed sequentially so a bulk redrive cannot burst
+ * a merchant endpoint. A failure on one entry (including an unexpected throw)
+ * is recorded against that id and does not stop the rest of the batch.
+ * Results are returned in request order.
+ */
+const redriveFromDLQ = async (prisma, poolRunFn, dlqIds) => {
+  const uniqueIds = [...new Set(dlqIds)];
+  const results = [];
+
+  for (const id of uniqueIds) {
+    try {
+      const result = await replayFromDLQ(prisma, poolRunFn, id);
+      results.push(result.ok
+        ? { id, ok: true }
+        : { id, ok: false, error: result.error });
+    } catch (error) {
+      logger.error(`[webhook-worker] DLQ redrive errored for ${id}: ${error.message}`);
+      results.push({ id, ok: false, error: 'Redrive failed due to an internal error' });
+    }
+  }
+
+  return {
+    requested: uniqueIds.length,
+    replayed: results.filter((r) => r.ok).length,
+    failed: results.filter((r) => !r.ok).length,
+    results,
+  };
+};
+
 module.exports = {
   dispatchPaymentWebhooks,
   dispatchPaymentIntentWebhooks,
@@ -1062,4 +1097,6 @@ module.exports = {
   moveToDLQ,
   listDLQEntries,
   replayFromDLQ,
+  redriveFromDLQ,
+  MAX_DLQ_REDRIVE_BATCH,
 };
