@@ -98,10 +98,36 @@ const decryptSecret = (stored) => {
   return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
 };
 
+/**
+ * Signing-secret rotation overlap. After a rotation the previous secret keeps
+ * signing a second header for this long, so merchants can switch to the new
+ * secret without missing deliveries.
+ */
+const SECRET_ROTATION_OVERLAP_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Return the previous (stored, possibly encrypted) secret only while its
+ * overlap window is still open. Returns null otherwise.
+ *
+ * @param {{previousSecret?: string|null, previousSecretExpiresAt?: Date|string|null}} row
+ * @param {Date} [now]
+ * @returns {string|null}
+ */
+const activePreviousSecret = (row, now = new Date()) => {
+  if (!row || !row.previousSecret || !row.previousSecretExpiresAt) return null;
+  const expiresAt = row.previousSecretExpiresAt instanceof Date
+    ? row.previousSecretExpiresAt
+    : new Date(row.previousSecretExpiresAt);
+  if (Number.isNaN(expiresAt.getTime()) || expiresAt <= now) return null;
+  return row.previousSecret;
+};
+
 module.exports = {
   encryptSecret,
   decryptSecret,
   isEncrypted,
   isConfigured,
+  activePreviousSecret,
+  SECRET_ROTATION_OVERLAP_MS,
   KEY_ENV,
 };

@@ -4,7 +4,7 @@ const net = require('net');
 const { Queue, Worker, UnrecoverableError } = require('bullmq');
 const { createRedisConnection } = require('./config/redis');
 const { logger } = require('./logger');
-const { decryptSecret } = require('./utils/webhookSecret');
+const { decryptSecret, activePreviousSecret } = require('./utils/webhookSecret');
 const { webhookDeliveriesTotal, webhookDeliveryDuration } = require('./metrics');
 const {
   shouldFallbackToLocalRegistry,
@@ -88,6 +88,8 @@ const fetchWebhooksForAddress = async (prisma, poolGetFn, stellarAddress) => {
         username: true,
         url: true,
         secret: true,
+        previousSecret: true,
+        previousSecretExpiresAt: true,
         events: true,
         failingSince: true,
       },
@@ -96,7 +98,7 @@ const fetchWebhooksForAddress = async (prisma, poolGetFn, stellarAddress) => {
     if (!shouldFallbackToLocalRegistry(error)) throw error;
 
     const rows = await poolGetFn(
-      `SELECT w.id, w.username, w.url, w.secret, w.events, w.failing_since
+      `SELECT w.id, w.username, w.url, w.secret, w.previous_secret, w.previous_secret_expires_at, w.events, w.failing_since
        FROM webhooks w
        INNER JOIN username_registry u ON u.username = w.username
        WHERE u.address = $1`,
@@ -107,6 +109,8 @@ const fetchWebhooksForAddress = async (prisma, poolGetFn, stellarAddress) => {
       username: r.username,
       url: r.url,
       secret: r.secret,
+      previousSecret: r.previous_secret || null,
+      previousSecretExpiresAt: r.previous_secret_expires_at ? new Date(r.previous_secret_expires_at) : null,
       events: Array.isArray(r.events) ? r.events : (typeof r.events === 'string' ? JSON.parse(r.events || '[]') : ['*']),
       failingSince: r.failing_since ? new Date(r.failing_since) : null,
     }));
@@ -378,7 +382,11 @@ const sanitizeCustomHeaders = (rawHeaders) => {
   return sanitized;
 };
 
-const sendWebhookWithDetails = async (url, payload, secret, customHeaders) => {
+// `secret` and `previousSecret` are expected already decrypted (callers hold
+// the DB-encrypted value and must decryptSecret() it first). During a
+// rotation overlap window the previous secret signs a second header so
+// merchants that have not yet switched keep verifying successfully.
+const sendWebhookWithDetails = async (url, payload, secret, customHeaders, previousSecret = null) => {
   // ── SSRF guard ─────────────────────────────────────────────────────────────
   // Reject non-HTTPS schemes and private/loopback IP targets before opening
   // any connection, so the worker cannot be used as an SSRF proxy.
@@ -394,31 +402,39 @@ const sendWebhookWithDetails = async (url, payload, secret, customHeaders) => {
   }
   // ── end SSRF guard ─────────────────────────────────────────────────────────
 
+  // Stored secrets are encrypted at rest; sign with the plaintext key.
   const rawBody = JSON.stringify(payload);
   const timestamp = Math.floor(Date.now() / 1000).toString();
   const signature = computeSignature(secret, timestamp, rawBody);
   const startedAt = Date.now();
+
+  const headers = {
+    // Per-webhook custom headers are merged first so the pipeline-owned
+    // headers below always win.
+    ...sanitizeCustomHeaders(customHeaders),
+    'Content-Type': 'application/json',
+    // Canonical signature header — always sent, signed with the current secret.
+    'X-Webhook-Signature': signature,
+    // Deprecated alias kept for backward compatibility.
+    // Scheduled for removal in ${WEBHOOK_SIGNATURE_ALIAS_REMOVAL_VERSION}
+    // (${WEBHOOK_SIGNATURE_ALIAS_REMOVAL_DATE}). See docs/webhook-signature-verification.md.
+    [WEBHOOK_SIGNATURE_ALIAS_HEADER]: signature,
+    'X-Webhook-Timestamp': timestamp,
+    // Deprecation notice surfaced to the receiving server.
+    Deprecation: `X-Stellar-Tags-Signature; removal-version=${WEBHOOK_SIGNATURE_ALIAS_REMOVAL_VERSION}; removal-date=${WEBHOOK_SIGNATURE_ALIAS_REMOVAL_DATE}`,
+  };
+  // During a rotation overlap window the replaced secret signs a second header,
+  // so merchants that have not yet switched keep verifying successfully.
+  if (previousSecret) {
+    headers['X-Webhook-Previous-Signature'] = computeSignature(previousSecret, timestamp, rawBody);
+  }
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), WEBHOOK_TIMEOUT_MS);
   try {
     const response = await fetch(url, {
       method: 'POST',
-      headers: {
-        // Per-webhook custom headers are merged first so the pipeline-owned
-        // headers below always win.
-        ...sanitizeCustomHeaders(customHeaders),
-        'Content-Type': 'application/json',
-        // Canonical signature header — always sent.
-        'X-Webhook-Signature': signature,
-        // Deprecated alias kept for backward compatibility.
-        // Scheduled for removal in ${WEBHOOK_SIGNATURE_ALIAS_REMOVAL_VERSION}
-        // (${WEBHOOK_SIGNATURE_ALIAS_REMOVAL_DATE}). See docs/webhook-signature-verification.md.
-        [WEBHOOK_SIGNATURE_ALIAS_HEADER]: signature,
-        'X-Webhook-Timestamp': timestamp,
-        // Deprecation notice surfaced to the receiving server.
-        Deprecation: `X-Stellar-Tags-Signature; removal-version=${WEBHOOK_SIGNATURE_ALIAS_REMOVAL_VERSION}; removal-date=${WEBHOOK_SIGNATURE_ALIAS_REMOVAL_DATE}`,
-      },
+      headers,
       body: rawBody,
       signal: controller.signal,
       redirect: 'manual',
@@ -447,8 +463,8 @@ const sendWebhookWithDetails = async (url, payload, secret, customHeaders) => {
   }
 };
 
-const sendWebhook = async (url, payload, secret, customHeaders) => {
-  await sendWebhookWithDetails(url, payload, secret, customHeaders);
+const sendWebhook = async (url, payload, secret, customHeaders, previousSecret = null) => {
+  await sendWebhookWithDetails(url, payload, secret, customHeaders, previousSecret);
   return { ok: true };
 };
 
@@ -587,6 +603,23 @@ const markWebhookEventDeadLetter = async (prisma, webhook, payload, error) => {
   }
 };
 
+// Retries reuse the job data captured at enqueue time, which can predate a
+// secret rotation. Re-read the current signing secrets so a retry is signed
+// the same way as the first attempt. Falls back to the job data if the row
+// cannot be read (e.g. deleted or local-registry mode).
+const resolveSigningSecrets = async (prisma, webhook) => {
+  try {
+    const row = await prisma.webhook.findFirst({
+      where: { id: webhook.id },
+      select: { secret: true, previousSecret: true, previousSecretExpiresAt: true },
+    });
+    if (row) return row;
+  } catch (error) {
+    logger.warn(`[webhook-worker] Using job-captured secret for webhook ${webhook.id}: ${error.message}`);
+  }
+  return webhook;
+};
+
 const processWebhookJob = async (job, { prisma, poolRunFn }) => {
   const { webhook, payload } = job.data;
   const now = new Date();
@@ -595,7 +628,15 @@ const processWebhookJob = async (job, { prisma, poolRunFn }) => {
   const stopTimer = webhookDeliveryDuration.startTimer();
   try {
     try {
-      await sendWebhook(webhook.url, payload, webhook.secret);
+      const signing = await resolveSigningSecrets(prisma, webhook);
+      const previousSecret = activePreviousSecret(signing, now);
+      await sendWebhook(
+        webhook.url,
+        payload,
+        decryptSecret(signing.secret),
+        undefined,
+        previousSecret ? decryptSecret(previousSecret) : null,
+      );
     } finally {
       stopTimer();
     }

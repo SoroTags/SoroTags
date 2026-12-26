@@ -10,7 +10,12 @@ const { shouldFallbackToLocalRegistry } = require('../../utils');
 const { idempotencyMiddleware } = require('../../../middleware/idempotency');
 const { authenticateUsernameOwner } = require('../../services/ownershipService');
 const { ACTIVITY_ACTIONS, recordActivity } = require('../../services/activityService');
-const { encryptSecret, decryptSecret } = require('../../utils/webhookSecret');
+const {
+  encryptSecret,
+  decryptSecret,
+  activePreviousSecret,
+  SECRET_ROTATION_OVERLAP_MS,
+} = require('../../utils/webhookSecret');
 const { SUPPORTED_WEBHOOK_EVENTS, findUnsupportedWebhookEvents } = require('../../services/webhookEvents');
 const { sendWebhookWithDetails, SSRF_ERROR_CODE } = require('../../webhookWorker');
 
@@ -822,6 +827,129 @@ router.post('/webhooks/:id/test', asyncHandler(async (req, res, next) => {
       });
     }
   });
+
+/**
+ * @openapi
+ * /webhooks/{id}/rotate-secret:
+ *   post:
+ *     tags:
+ *       - v1
+ *     description: POST /webhooks/:id/rotate-secret — issues a new signing secret. The old secret keeps signing X-Webhook-Previous-Signature for 24h.
+ *     responses:
+ *       200:
+ *         description: Success
+ *       409:
+ *         description: A previous secret is still in its overlap window, or the secret changed concurrently.
+ */
+router.post('/webhooks/:id/rotate-secret', asyncHandler(async (req, res, next) => {
+  try {
+    if (!req.is('application/json') && Object.keys(req.body || {}).length > 0) {
+      return res.status(415).json({ error: 'Unsupported Media Type. Please send application/json' });
+    }
+
+    const user = await authenticateWebhookCall(req);
+    const id = typeof req.params?.id === 'string' ? req.params.id.trim() : '';
+
+    if (!id) {
+      return res.status(400).json({ error: 'Webhook id is required in URL path.' });
+    }
+
+    let current;
+    try {
+      current = await prisma.webhook.findFirst({
+        where: { id, username: user.username },
+        select: { id: true, url: true, secret: true, previousSecret: true, previousSecretExpiresAt: true },
+      });
+    } catch (error) {
+      if (!shouldFallbackToLocalRegistry(error)) throw error;
+      const [row] = await poolAll(
+        'SELECT id, url, secret, previous_secret, previous_secret_expires_at FROM webhooks WHERE id = $1 AND username = $2',
+        [id, user.username],
+      );
+      current = row
+        ? {
+          id: row.id,
+          url: row.url,
+          secret: row.secret,
+          previousSecret: row.previous_secret,
+          previousSecretExpiresAt: row.previous_secret_expires_at,
+        }
+        : null;
+    }
+
+    if (!current) {
+      return res.status(404).json({ error: 'Webhook not found.' });
+    }
+
+    // Rotating again would drop the secret that merchants may still be
+    // verifying with, so wait for the overlap window to close first.
+    const now = new Date();
+    if (activePreviousSecret(current, now)) {
+      const conflictError = new Error('A previous signing secret is still in its overlap window. Rotate again after previous_secret_expires_at.');
+      conflictError.statusCode = 409;
+      return next(conflictError);
+    }
+
+    const secret = crypto.randomBytes(32).toString('hex');
+    const storedSecret = encryptSecret(secret);
+    const expiresAt = new Date(now.getTime() + SECRET_ROTATION_OVERLAP_MS);
+
+    // Compare-and-swap on the current secret: of two concurrent rotations,
+    // only one can match and the other is rejected instead of silently
+    // discarding the first new secret.
+    let updatedCount = 0;
+    try {
+      const result = await prisma.webhook.updateMany({
+        where: { id, username: user.username, secret: current.secret },
+        data: {
+          secret: storedSecret,
+          previousSecret: current.secret,
+          previousSecretExpiresAt: expiresAt,
+        },
+      });
+      updatedCount = result.count;
+    } catch (error) {
+      if (!shouldFallbackToLocalRegistry(error)) throw error;
+      const result = await poolRun(
+        `UPDATE webhooks
+            SET secret = $1, previous_secret = $2, previous_secret_expires_at = $3
+          WHERE id = $4 AND username = $5 AND secret = $6`,
+        [storedSecret, current.secret, expiresAt.toISOString(), id, user.username, current.secret],
+      );
+      updatedCount = result?.changes || 0;
+    }
+
+    if (updatedCount === 0) {
+      const conflictError = new Error('The webhook secret changed while rotating. Retry the rotation.');
+      conflictError.statusCode = 409;
+      return next(conflictError);
+    }
+
+    await recordActivity(prisma, {
+      username: user.username,
+      action: ACTIVITY_ACTIONS.WEBHOOK_SECRET_ROTATED,
+      metadata: { webhook_id: id, previous_secret_expires_at: expiresAt.toISOString() },
+      req,
+    });
+
+    return res.status(200).json({
+      ok: true,
+      webhook: {
+        id,
+        url: current.url,
+        secret,
+        previous_secret_expires_at: expiresAt.toISOString(),
+      },
+      note: 'Save the new secret securely — it will only be returned once. Until previous_secret_expires_at, deliveries also carry X-Webhook-Previous-Signature, signed with the old secret.',
+    });
+  } catch (err) {
+    if (err.statusCode) return next(err);
+    logger.error('[webhooks] POST /webhooks/:id/rotate-secret failed:', err.message);
+    const generic = new Error('Failed to rotate webhook secret');
+    generic.statusCode = 500;
+    return next(generic);
+  }
+}));
 
   router.all('/webhooks', (req, res) => {
     if (req.method !== 'GET' && req.method !== 'POST') {

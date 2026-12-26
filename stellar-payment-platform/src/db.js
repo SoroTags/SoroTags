@@ -52,6 +52,8 @@ pool.on('error', (err) => {
           FOREIGN KEY (username) REFERENCES username_registry(username) ON DELETE CASCADE
         )
       `);
+      await pool.query(`ALTER TABLE webhooks ADD COLUMN IF NOT EXISTS previous_secret TEXT`);
+      await pool.query(`ALTER TABLE webhooks ADD COLUMN IF NOT EXISTS previous_secret_expires_at TIMESTAMPTZ`);
       await pool.query(`CREATE INDEX IF NOT EXISTS webhooks_username_idx ON webhooks(username)`).catch(() => {});
       await pool.query(`CREATE INDEX IF NOT EXISTS webhooks_last_sent_at_idx ON webhooks(last_sent_at)`).catch(() => {});
       logger.info(`PostgreSQL pool initialised — max ${pool.options.max} connections`);

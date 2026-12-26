@@ -22,6 +22,7 @@ const ACTIVITY_ACTIONS = {
   WEBHOOK_CREATED: 'webhook.created',
   WEBHOOK_DELETED: 'webhook.deleted',
   WEBHOOK_TESTED: 'webhook.tested',
+  WEBHOOK_SECRET_ROTATED: 'webhook.secret_rotated',
 };
 
 const MAX_METADATA_BYTES = 2 * 1024;

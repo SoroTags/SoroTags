@@ -59,6 +59,9 @@ model Webhook {
   user         User      @relation(fields: [username], references: [username], onDelete: Cascade)
   url          String
   secret       String // HMAC-SHA256 signing secret for payload verification
+  // Secret replaced by the last rotation; signs X-Webhook-Previous-Signature until it expires.
+  previousSecret          String?   @map("previous_secret")
+  previousSecretExpiresAt DateTime? @map("previous_secret_expires_at")
   events       String[]  @default(["*"]) // Optional event filter; "*" preserves the legacy all-events behavior.
   createdAt    DateTime  @default(now()) @map("created_at")
   lastSentAt   DateTime? @map("last_sent_at")

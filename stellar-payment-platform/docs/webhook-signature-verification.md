@@ -45,6 +45,21 @@ Every webhook body includes a top-level `schema_version` string (currently `"1.0
 - Breaking changes (renamed, removed, or re-typed fields) bump the major part. Receivers should reject or branch on versions they do not support.
 - Payloads replayed from the dead-letter queue keep the version they were created with. Events created before versioning was introduced have no `schema_version`; treat a missing value as `"1.0"`.
 
+## Rotating the Signing Secret
+
+Call `POST /webhooks/:id/rotate-secret` (authenticated like `DELETE /webhooks/:id`) to issue a new signing secret. The new secret is returned once, along with `previous_secret_expires_at`.
+
+For 24 hours after a rotation (until `previous_secret_expires_at`):
+
+- `X-Webhook-Signature` is signed with the **new** secret.
+- `X-Webhook-Previous-Signature` is also sent, signed with the **old** secret.
+
+Update your verifier to the new secret and check `X-Webhook-Signature`. Merchants that have not switched yet can keep checking `X-Webhook-Previous-Signature` with the old secret, so no deliveries are missed. After the window closes the header is no longer sent.
+
+Rotation is rejected with `409` while a previous secret is still in its overlap window. Delete and re-create the webhook if you need to invalidate the old secret immediately.
+
+Retries of an in-flight delivery are signed with the webhook's current secret. Dead-letter replays use the secret captured when the entry was moved to the DLQ.
+
 ## Verifying a Signature
 
 1. Read the raw request body **before** any JSON parsing or middleware that may mutate it.
