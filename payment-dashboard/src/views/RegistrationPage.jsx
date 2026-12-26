@@ -2,7 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { API_BASE, apiErrorDetails, apiErrorMessage, walletKit } from './shared'; // <-- 1. Import walletKit instead of Freighter
+import {
+  API_BASE,
+  apiErrorDetails,
+  apiErrorMessage,
+  explorerTxUrl,
+  mapSubmissionStatus,
+  walletKit,
+} from './shared'; // <-- 1. Import walletKit instead of Freighter
+import CopyButton from '../components/CopyButton';
+import StatusBadge from '../components/StatusBadge';
 
 const USERNAME_REGEX = /^[a-zA-Z0-9]/;
 const registrationSchema = z.object({
@@ -143,6 +152,10 @@ function RegistrationPage({
   const selectedAsset = PAYMENT_ASSETS.find((asset) => asset.code === assetCode);
   const amountValidation = validatePaymentAmount(amount, selectedAsset);
   const canSubmitPayment = Boolean(selectedAsset) && amountValidation.valid;
+  /** @type {[string, (hash: string) => void]} */
+  const [txHash, setTxHash] = useState("");
+  /** @type {[string, (state: string) => void]} */
+  const [submissionState, setSubmissionState] = useState("idle");
 
   const walletLabel = userPublicKey
     ? `Connected: ${userPublicKey.substring(0, 5)}...${userPublicKey.substring(51)}`
@@ -260,6 +273,8 @@ function RegistrationPage({
     setAmountError("");
 
     setIsSubmitting(true);
+    setTxHash("");
+    setSubmissionState("submitted");
     // 3. Removed the hardcoded Freighter text
     setStatusMessage(
       "Approve the signature request in your wallet...",
@@ -337,6 +352,7 @@ function RegistrationPage({
         // Handle all other normal errors
         setStatusMessage(message || "Signature request cancelled.", "error");
       }
+      setSubmissionState("failed");
       setIsSubmitting(false);
       return;
     }
@@ -388,6 +404,7 @@ function RegistrationPage({
                 }
                 setAddressError(fieldErrors.address);
                 setStatusMessage("", "neutral");
+                setSubmissionState("failed");
                 return null;
               }
             }
@@ -397,6 +414,7 @@ function RegistrationPage({
               setUsernameError(message);
               setError('username', { type: 'server', message });
               setStatusMessage("", "neutral");
+              setSubmissionState("failed");
               return null;
             }
 
@@ -412,6 +430,10 @@ function RegistrationPage({
           }
           // Confirmed success: rotate the idempotency key for any future submission.
           idempotencyKeyRef.current = generateIdempotencyKey();
+          setSubmissionState("confirmed");
+          if (typeof data?.txHash === "string" && data.txHash) {
+            setTxHash(data.txHash);
+          }
           setStatusMessage("Username reserved and saved.", "success");
 
           setTimeout(() => {
@@ -423,6 +445,7 @@ function RegistrationPage({
         .catch((error) => {
           const message = error instanceof Error ? error.message : String(error);
           // Keep the same idempotency key so the user can safely retry.
+          setSubmissionState("failed");
           setStatusMessage(
             `${message || "Registration failed."} You can retry safely; the same idempotency key will be reused.`,
             "error",
@@ -433,6 +456,7 @@ function RegistrationPage({
         });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      setSubmissionState("failed");
       setStatusMessage(message || "Registration failed.", "error");
     } finally {
       setIsSubmitting(false);
@@ -510,8 +534,26 @@ function RegistrationPage({
               aria-invalid={Boolean(addressError)}
               aria-describedby={addressError ? 'address-error' : undefined}
             />
+            {userPublicKey && (
+              <CopyButton
+                value={userPublicKey}
+                label="Copy address"
+                copiedLabel="Address copied"
+              />
+            )}
             {addressError && <small id="address-error" className="field-error">{addressError}</small>}
           </label>
+
+          {username.trim() && (
+            <div className="field">
+              <span>Tag</span>
+              <CopyButton
+                value={username.trim().toLowerCase()}
+                label="Copy tag"
+                copiedLabel="Tag copied"
+              />
+            </div>
+          )}
 
           <label className="field">
             <span>Memo type (optional)</span>
@@ -608,6 +650,22 @@ function RegistrationPage({
           >
             Reset payment
           </button>
+
+          {submissionState !== "idle" && (
+            <StatusBadge state={mapSubmissionStatus(submissionState)} />
+          )}
+
+          {txHash && (
+            <p className="status status-success">
+              <a
+                href={explorerTxUrl(txHash)}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                View transaction on Stellar explorer
+              </a>
+            </p>
+          )}
 
           {status.text && (
             <p className={`status status-${status.tone}`}>{status.text}</p>

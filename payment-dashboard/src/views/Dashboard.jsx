@@ -18,6 +18,13 @@ import FirstRunGuide from '../components/FirstRunGuide';
 import TransactionReceipt from '../components/TransactionReceipt';
 import { prefStore } from '../prefStore';
 import PaymentProgressAnnouncer from '../components/PaymentProgressAnnouncer';
+import CopyButton from '../components/CopyButton';
+import StatusBadge from '../components/StatusBadge';
+import {
+  PAYMENT_STATUS,
+  normalizePaymentStatus,
+  isTerminalPaymentStatus,
+} from '../paymentStatus';
 import {
   API_BASE,
   NAV_STORAGE_KEY,
@@ -163,6 +170,37 @@ function Dashboard({
     color: "#1F2937",
     bgColor: "#F3F4F6",
   });
+  // Normalized payment lifecycle state: idle | submitted | confirmed | failed.
+  const [paymentStatus, setPaymentStatus] = useState(PAYMENT_STATUS.IDLE);
+  const [paymentStatusMessage, setPaymentStatusMessage] = useState('');
+  const paymentStatusRef = useRef(PAYMENT_STATUS.IDLE);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  /**
+   * Transition the payment lifecycle state. Terminal states (confirmed /
+   * failed) are never overwritten by a stale in-flight update, which keeps
+   * retries from producing duplicate or partial financial actions.
+   * @param {string} nextStatus
+   * @param {string} [message]
+   */
+  const updatePaymentStatus = (nextStatus, message = '') => {
+    const normalized = normalizePaymentStatus(nextStatus);
+    if (isTerminalPaymentStatus(paymentStatusRef.current) && !isTerminalPaymentStatus(normalized)) {
+      return;
+    }
+    paymentStatusRef.current = normalized;
+    if (isMountedRef.current) {
+      setPaymentStatus(normalized);
+      setPaymentStatusMessage(message);
+    }
+  };
 
   // Initialize latency tracker for real-time API monitoring
   const latencyTracker = useLatencyTracker(API_BASE);
@@ -401,8 +439,10 @@ function Dashboard({
   };
 
   const handleLookup = async () => {
-    if (isSubmitting) return;
+    if (isSubmitting || isProcessing) return;
+    if (!submitLock.tryAcquire()) return;
     setIsSubmitting(true);
+    updatePaymentStatus(PAYMENT_STATUS.SUBMITTED, 'Payment submitted. Awaiting confirmation...');
 
     const recipientInput = nameTag.trim();
     const amountValue = parseFloat(amount);
@@ -487,13 +527,16 @@ function Dashboard({
       setAmount('');
       setAsset('');
       setMemo('');
+      updatePaymentStatus(PAYMENT_STATUS.SUBMITTED, 'Payment submitted. Awaiting confirmation...');
       toast.success("Payment submitted.", { id: toastId });
       displayMessage("Payment submitted successfully.", "#059669", "#D1FAE5");
     } catch (error) {
       const message = error instanceof Error ? error.message : "Payment failed.";
+      updatePaymentStatus(PAYMENT_STATUS.FAILED, message);
       toast.error(message, { id: toastId });
       displayMessage(message, "#DC2626", "#FEE2E2");
     } finally {
+      submitLock.release();
       setIsProcessing(false);
       setIsSubmitting(false);
     }
@@ -668,6 +711,9 @@ function Dashboard({
         {/* The live region is always mounted so screen readers announce the
             result when the message inside it changes. */}
         <div role="status" aria-live="polite" aria-atomic="true">
+          {paymentStatus !== PAYMENT_STATUS.IDLE && (
+            <StatusBadge status={paymentStatus} message={paymentStatusMessage} />
+          )}
           {status.text && (
             <p
               className="status-message"
@@ -691,6 +737,12 @@ function Dashboard({
         ) : (
           <>
             <p>{receiveTag ? formatUsername(receiveTag) : receiveAddress}</p>
+            {(receiveTag || receiveAddress) && (
+              <CopyButton
+                value={receiveTag ? formatUsername(receiveTag) : receiveAddress}
+                label={receiveTag ? 'Copy username' : 'Copy address'}
+              />
+            )}
             {receiveStatus.text && (
               <p
                 className="status-message"
