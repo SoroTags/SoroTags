@@ -229,7 +229,7 @@ const corsOptions = {
     return callback(new Error("Not allowed by CORS"));
   },
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["Content-Type", "Authorization", "X-Request-ID", "X-Api-Key"],
+  allowedHeaders: ["Content-Type", "Authorization", "X-Request-ID", "X-Correlation-ID", "X-Api-Key"],
   // Let cross-origin clients read the correlation ID on successful responses
   // (browsers hide non-safelisted response headers otherwise).
   exposedHeaders: ["X-Correlation-ID", "X-Request-ID"],
