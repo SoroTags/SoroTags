@@ -625,7 +625,21 @@ Actions are namespaced: `user.registered`, `user.unregistered`,
 `user.transferred`, `user.blocked`, `webhook.created`, `webhook.deleted`. Rows
 are removed with the user, so a purge does not leave a trail behind.
 
+### `GET /health/live`
+Liveness: reports that the process is up and serving HTTP. It checks no
+dependencies, so a database, Redis or Horizon outage never makes it fail. Use
+it to decide whether to restart the process.
+- **Returns:** `{ status: "UP", timestamp }`.
+- **Status Codes:** `200 OK` whenever the process responds.
+
+### `GET /health/ready`
+Readiness: reports whether the service can serve real traffic. It runs the same
+checks as `GET /health` and returns the same body and status codes. Use it to
+decide whether to route traffic to the instance.
+
 ### `GET /health`
+Same checks and response as `GET /health/ready`, kept for existing clients and
+deploy checks.
 Aggregates the status of every external dependency: PostgreSQL (a `SELECT 1`
 through Prisma), Redis (`PING`) and Stellar Horizon (an HTTP request to
 `HORIZON_BASE`). The three probes run in parallel.

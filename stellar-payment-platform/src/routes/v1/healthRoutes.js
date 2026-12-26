@@ -66,7 +66,17 @@ async function readPoolStatus() {
 module.exports = (redisClient) => {
   const router = express.Router();
 
-  router.get('/health', async (req, res) => {
+  // Liveness: the process is up and serving HTTP. It deliberately touches no
+  // dependencies, so a slow or unreachable database/Redis/Horizon never causes
+  // an orchestrator to restart a process that is otherwise healthy.
+  router.get('/health/live', (_req, res) => {
+    res.status(200).json({ status: 'UP', timestamp: new Date().toISOString() });
+  });
+
+  // Readiness: the process can serve real traffic, i.e. every configured
+  // dependency answers. Served at /health/ready and at /health (kept for
+  // existing deploy checks and clients).
+  const readinessHandler = async (req, res) => {
     const checks = { database: null, redis: null, horizon: null };
     const failures = [];
 
@@ -114,7 +124,10 @@ module.exports = (redisClient) => {
     }
 
     return res.status(200).json(response);
-  });
+  };
+
+  router.get('/health/ready', readinessHandler);
+  router.get('/health', readinessHandler);
 
   return router;
 };
