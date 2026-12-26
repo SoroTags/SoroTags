@@ -37,23 +37,80 @@ const HORIZON_URLS = {
 };
 
 const HORIZON_URL = HORIZON_URLS[NETWORK] || HORIZON_URLS.testnet;
-const POLL_INTERVAL_MS = parseInt(process.env.POLL_INTERVAL_MS, 10) || 60000;
+const parsePositiveInt = (raw, fallback) => {
+  const parsed = Number.parseInt(String(raw ?? ''), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+};
 
-// Reconnect backoff: base 1s, doubling per attempt, capped at this value.
-const HORIZON_RECONNECT_MAX_MS =
-  parseInt(process.env.HORIZON_RECONNECT_MAX_MS, 10) || 60000;
-const RECONNECT_BASE_MS = 1000;
+const parseJitter = (raw, fallback) => {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const parsed = Number.parseFloat(String(raw));
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(1, Math.max(0, parsed));
+};
+
+const POLL_INTERVAL_MS = parsePositiveInt(process.env.POLL_INTERVAL_MS, 60000);
+
+// Reconnect backoff: base 1s, doubling per attempt, capped at MAX_MS,
+// with bounded downward jitter so reconnects never exceed MAX_MS and
+// avoid thundering herds when many streams disconnect simultaneously.
+const RECONNECT_BASE_MS = parsePositiveInt(
+  process.env.HORIZON_RECONNECT_BASE_MS,
+  1000,
+);
+const HORIZON_RECONNECT_MAX_MS = Math.max(
+  RECONNECT_BASE_MS,
+  parsePositiveInt(process.env.HORIZON_RECONNECT_MAX_MS, 60000),
+);
+const HORIZON_RECONNECT_JITTER = parseJitter(
+  process.env.HORIZON_RECONNECT_JITTER,
+  0.2,
+);
 
 /**
- * Compute the reconnect delay for a given (zero-based) attempt number:
- * min(1000 * 2^attempt, HORIZON_RECONNECT_MAX_MS).
+ * Compute a bounded exponential reconnect delay for a given (zero-based)
+ * attempt number:
+ *   capped = min(baseMs * 2^attempt, maxMs)
+ *   delay  in [floor(capped * (1 - jitter)), capped]
+ *
+ * The returned value is strictly bounded within [0, maxMs].
  *
  * @param {number} attempt
+ * @param {object} [options]
+ * @param {number} [options.baseMs]
+ * @param {number} [options.maxMs]
+ * @param {number} [options.jitter]
+ * @param {() => number} [options.random]
  * @returns {number} delay in milliseconds
  */
-const reconnectDelay = (attempt) => {
-  const exp = RECONNECT_BASE_MS * Math.pow(2, Math.max(0, attempt));
-  return Math.min(exp, HORIZON_RECONNECT_MAX_MS);
+const reconnectDelay = (attempt, options = {}) => {
+  const baseMs =
+    Number.isFinite(options.baseMs) && options.baseMs > 0
+      ? options.baseMs
+      : RECONNECT_BASE_MS;
+  const maxMs =
+    Number.isFinite(options.maxMs) && options.maxMs > 0
+      ? Math.max(baseMs, options.maxMs)
+      : Math.max(baseMs, HORIZON_RECONNECT_MAX_MS);
+  const jitter =
+    Number.isFinite(options.jitter)
+      ? Math.min(1, Math.max(0, options.jitter))
+      : HORIZON_RECONNECT_JITTER;
+  const randomFn = typeof options.random === 'function' ? options.random : Math.random;
+
+  const safeAttempt =
+    Number.isFinite(attempt) && attempt > 0 ? Math.floor(attempt) : 0;
+  const exp = baseMs * Math.pow(2, safeAttempt);
+  const capped = Math.min(exp, maxMs);
+
+  if (jitter <= 0) {
+    return Math.round(capped);
+  }
+
+  const r = Math.min(1, Math.max(0, Number(randomFn()) || 0));
+  const minBounded = capped * (1 - jitter);
+  const jittered = minBounded + r * (capped - minBounded);
+  return Math.min(maxMs, Math.max(0, Math.round(jittered)));
 };
 
 // ---------------------------------------------------------------------------
@@ -206,6 +263,8 @@ const reconnectAttempts = new Map();
 let shuttingDown = false;
 // Serves /metrics for this process when METRICS_PORT is set.
 let metricsServer = null;
+// Handle for the periodic account-sync interval so shutdown can clear it.
+let pollInterval = null;
 
 // ---------------------------------------------------------------------------
 // Formatting Helpers
@@ -236,6 +295,22 @@ const formatPayment = (payment, trackedAccount) => {
 // ---------------------------------------------------------------------------
 
 /**
+ * Cancel any pending reconnect timer and clear backoff state for an account.
+ *
+ * @param {string} accountId
+ * @returns {boolean} true when a pending timer was cancelled
+ */
+const cancelReconnect = (accountId) => {
+  const timer = reconnectTimers.get(accountId);
+  reconnectAttempts.delete(accountId);
+  if (!timer) return false;
+  clearTimeout(timer);
+  reconnectTimers.delete(accountId);
+  logger.info({ accountId }, `[${timestamp()}] Cancelled pending reconnect for ${accountId}`);
+  return true;
+};
+
+/**
  * Schedule a reconnect for an account using exponential backoff.
  * The cursor is re-loaded from Redis at reconnect time so the stream
  * resumes from the last processed event rather than replaying or missing.
@@ -250,6 +325,7 @@ const scheduleReconnect = (accountId) => {
   const delay = reconnectDelay(attempt);
 
   logger.warn(
+    { accountId, attempt: attempt + 1, delayMs: delay, maxDelayMs: HORIZON_RECONNECT_MAX_MS },
     `[${timestamp()}] 🔄 Reconnect attempt ${attempt + 1} for ${accountId} in ${delay}ms`,
   );
 
@@ -257,14 +333,18 @@ const scheduleReconnect = (accountId) => {
     reconnectTimers.delete(accountId);
     if (shuttingDown) return;
 
+    // Advance attempt counter before async work so repeated failures always
+    // back off exponentially even if cursor loading throws.
+    reconnectAttempts.set(accountId, attempt + 1);
+
     try {
       const cursor = await loadCursor();
-      reconnectAttempts.set(accountId, attempt + 1);
+      if (shuttingDown) return;
       watchAccount(accountId, cursor);
     } catch (err) {
       // Never let a reconnect failure crash the process.
       logger.error(
-        { err },
+        { err, accountId, attempt: attempt + 1 },
         `[${timestamp()}] ❌ Reconnect failed for ${accountId}; retrying`,
       );
       scheduleReconnect(accountId);
@@ -398,6 +478,15 @@ const watchAccount = (accountId, startCursor = 'now') => {
             if (payment.paging_token) {
               saveCursor(payment.paging_token);
             }
+
+            // A successful event means the connection is healthy again.
+            const previousAttempts = reconnectAttempts.get(accountId) || 0;
+            if (previousAttempts > 0) {
+              logger.info(
+                { accountId, previousAttempts },
+                `[${timestamp()}] Horizon stream recovered for ${accountId} after ${previousAttempts} reconnect attempt(s)`,
+              );
+            }
             reconnectAttempts.set(accountId, 0);
 
             storePaymentEvents({ prisma, operation: payment }).catch((err) =>
@@ -450,9 +539,9 @@ const syncWatchedAccounts = async () => {
     // resume from the same position as the last processed event.
     const cursor = await loadCursor();
 
-    // Start watching new accounts
+    // Start watching new accounts (do not bypass an active backoff timer)
     for (const { address } of rows) {
-      if (!activeStreams.has(address)) {
+      if (!activeStreams.has(address) && !reconnectTimers.has(address)) {
         watchAccount(address, cursor);
       }
     }
@@ -463,6 +552,14 @@ const syncWatchedAccounts = async () => {
         logger.info(`[${timestamp()}] 🛑 Stopped watching removed account ${address}`);
         if (typeof closeFn === 'function') closeFn();
         activeStreams.delete(address);
+        cancelReconnect(address);
+      }
+    }
+
+    // Cancel any pending reconnect timers for accounts removed while disconnected
+    for (const address of [...reconnectTimers.keys()]) {
+      if (!currentAddresses.has(address)) {
+        cancelReconnect(address);
       }
     }
 
@@ -597,14 +694,19 @@ const backfillLedgerRange = async ({
 // ---------------------------------------------------------------------------
 // Graceful Shutdown
 // ---------------------------------------------------------------------------
-const shutdown = async () => {
+const shutdown = async ({ exit = true } = {}) => {
   logger.info(`\n[${timestamp()}] Shutting down Horizon listener...`);
   shuttingDown = true;
+  if (pollInterval) {
+    clearInterval(pollInterval);
+    pollInterval = null;
+  }
   for (const [address, timer] of reconnectTimers) {
     clearTimeout(timer);
     logger.info(`  Cancelled pending reconnect for ${address}`);
   }
   reconnectTimers.clear();
+  reconnectAttempts.clear();
   for (const [address, closeFn] of activeStreams) {
     if (typeof closeFn === 'function') closeFn();
     logger.info(`  Closed stream for ${address}`);
@@ -620,11 +722,27 @@ const shutdown = async () => {
     }
   }
   await prisma.$disconnect();
-  process.exit(0);
+  if (exit) {
+    process.exit(0);
+  }
 };
 
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
+const resetListenerState = () => {
+  shuttingDown = false;
+  if (pollInterval) {
+    clearInterval(pollInterval);
+    pollInterval = null;
+  }
+  for (const timer of reconnectTimers.values()) {
+    clearTimeout(timer);
+  }
+  reconnectTimers.clear();
+  reconnectAttempts.clear();
+  for (const closeFn of activeStreams.values()) {
+    if (typeof closeFn === 'function') closeFn();
+  }
+  activeStreams.clear();
+};
 
 // ---------------------------------------------------------------------------
 // Main
@@ -663,13 +781,17 @@ const main = async () => {
   startWebhookWorker({ prisma, poolRunFn: poolRun });
 
   // Periodically check for newly registered accounts
-  setInterval(syncWatchedAccounts, POLL_INTERVAL_MS);
+  pollInterval = setInterval(syncWatchedAccounts, POLL_INTERVAL_MS);
 };
 
-main().catch((err) => {
-  logger.error('Fatal error starting Horizon listener:', err);
-  process.exit(1);
-});
+if (require.main === module) {
+  process.on('SIGTERM', () => shutdown({ exit: true }));
+  process.on('SIGINT', () => shutdown({ exit: true }));
+  main().catch((err) => {
+    logger.error('Fatal error starting Horizon listener:', err);
+    process.exit(1);
+  });
+}
 
 // Exported for unit tests only.
 module.exports = {
@@ -682,8 +804,16 @@ module.exports = {
   syncWatchedAccounts,
   reconnectDelay,
   scheduleReconnect,
+  cancelReconnect,
+  shutdown,
+  resetListenerState,
+  RECONNECT_BASE_MS,
   HORIZON_RECONNECT_MAX_MS,
   backfillLedgerRange,
   ledgerFromPagingToken,
   MAX_BACKFILL_LEDGERS,
+  HORIZON_RECONNECT_JITTER,
+  activeStreams,
+  reconnectTimers,
+  reconnectAttempts,
 };
