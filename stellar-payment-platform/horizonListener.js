@@ -115,6 +115,74 @@ const saveCursor = async (pagingToken) => {
 };
 
 // ---------------------------------------------------------------------------
+// Event de-duplication
+// ---------------------------------------------------------------------------
+// One payment can be delivered more than once: a payment between two
+// registered accounts appears in both accounts' streams, and a reconnect can
+// replay events. Each payment is claimed once per network, keyed by its
+// transaction hash and operation id (a transaction may carry several payment
+// operations, so the hash alone would collapse distinct payments).
+// Claims live in Redis when available (survives restarts) and fall back to a
+// bounded in-process set otherwise.
+const SEEN_EVENT_KEY_PREFIX = 'horizon:seen:';
+const SEEN_EVENT_TTL_SECONDS = 60 * 60 * 24 * 7;
+const SEEN_EVENT_MEMORY_LIMIT = 10000;
+const seenEventsInMemory = new Map();
+
+/**
+ * Builds the de-duplication key for a payment event, or null when the event
+ * lacks the identifiers needed to dedupe it.
+ *
+ * @param {object} payment Horizon payment record.
+ * @returns {string|null}
+ */
+const buildEventKey = (payment) => {
+  if (!payment || !payment.transaction_hash || !payment.id) return null;
+  return `${NETWORK}:${payment.transaction_hash}:${payment.id}`;
+};
+
+const claimInMemory = (key) => {
+  if (seenEventsInMemory.has(key)) return false;
+  seenEventsInMemory.set(key, true);
+  if (seenEventsInMemory.size > SEEN_EVENT_MEMORY_LIMIT) {
+    seenEventsInMemory.delete(seenEventsInMemory.keys().next().value);
+  }
+  return true;
+};
+
+/**
+ * Atomically claims a payment event. Returns true only for the first claim
+ * of a given event; repeat deliveries return false and must not be dispatched.
+ *
+ * @param {object} payment Horizon payment record.
+ * @returns {Promise<boolean>}
+ */
+const claimPaymentEvent = async (payment) => {
+  const key = buildEventKey(payment);
+  if (!key) {
+    logger.warn('[horizonListener] Payment event missing id or transaction_hash; cannot de-duplicate');
+    return true;
+  }
+
+  if (redisClient && redisClient.isOpen) {
+    try {
+      const result = await redisClient.set(`${SEEN_EVENT_KEY_PREFIX}${key}`, '1', {
+        NX: true,
+        EX: SEEN_EVENT_TTL_SECONDS,
+      });
+      return result === 'OK';
+    } catch (err) {
+      logger.warn(
+        { err },
+        '[horizonListener] Could not claim event in Redis; using in-memory de-duplication',
+      );
+    }
+  }
+
+  return claimInMemory(key);
+};
+
+// ---------------------------------------------------------------------------
 // Horizon Health-Check Circuit Breaker
 // ---------------------------------------------------------------------------
 // Wraps a lightweight Horizon query so we can detect outages fast and avoid
@@ -205,6 +273,67 @@ const scheduleReconnect = (accountId) => {
   reconnectTimers.set(accountId, timer);
 };
 
+// Serializes payment handling across all streams so events are processed in
+// arrival order and the cursor never moves past an unprocessed event.
+let paymentQueue = Promise.resolve();
+
+/**
+ * Claims a payment event and, only if it is new, logs it and dispatches
+ * webhooks. Duplicates are skipped so recipients never get a second copy.
+ *
+ * @param {object} payment
+ * @param {string} accountId  Account whose stream delivered the event.
+ */
+const handlePaymentEvent = async (payment, accountId) => {
+  // Persist the cursor before dispatching so a crash after dispatch
+  // doesn't re-deliver the same event on the next restart.
+  if (payment.paging_token) {
+    saveCursor(payment.paging_token);
+  }
+
+  // A successful event means the connection is healthy again.
+  reconnectAttempts.set(accountId, 0);
+
+  const isNew = await claimPaymentEvent(payment);
+  if (!isNew) {
+    logger.info(
+      `[${timestamp()}] ↩️  Skipping duplicate payment event for tx ${payment.transaction_hash} (op ${payment.id})`,
+    );
+    return;
+  }
+
+  logger.info(formatPayment(payment, accountId));
+
+  dispatchPaymentWebhooks({
+    prisma,
+    poolGetFn: poolGet,
+    poolRunFn: poolRun,
+    payment,
+  }).catch((err) =>
+    logger.error(
+      `[${timestamp()}] ⚠️  Webhook dispatch failed for tx ${payment.transaction_hash}:`,
+      err?.message || err,
+    ),
+  );
+};
+
+/**
+ * Queues a payment event for ordered, de-duplicated handling.
+ *
+ * @param {object} payment
+ * @param {string} accountId
+ */
+const enqueuePaymentEvent = (payment, accountId) => {
+  paymentQueue = paymentQueue
+    .then(() => handlePaymentEvent(payment, accountId))
+    .catch((err) =>
+      logger.error(
+        `[${timestamp()}] ❌ Failed to handle payment event ${payment.id}:`,
+        err?.message || err,
+      ),
+    );
+};
+
 /**
  * Open a payment SSE stream for a single Stellar account.
  * On error/close the stream is removed from the active map and a reconnect
@@ -251,28 +380,7 @@ const watchAccount = (accountId, startCursor = 'now') => {
       .stream({
         onmessage: (payment) => {
           if (payment.type === 'payment' || payment.type_i === 1) {
-            logger.info(formatPayment(payment, accountId));
-
-            // Persist the cursor before dispatching so a crash after dispatch
-            // doesn't re-deliver the same event on the next restart.
-            if (payment.paging_token) {
-              saveCursor(payment.paging_token);
-            }
-
-            // A successful event means the connection is healthy again.
-            reconnectAttempts.set(accountId, 0);
-
-            dispatchPaymentWebhooks({
-              prisma,
-              poolGetFn: poolGet,
-              poolRunFn: poolRun,
-              payment,
-            }).catch((err) =>
-              logger.error(
-                `[${timestamp()}] ⚠️  Webhook dispatch failed for tx ${payment.transaction_hash}:`,
-                err?.message || err,
-              ),
-            );
+            enqueuePaymentEvent(payment, accountId);
           }
         },
         onerror: (error) => handleDisconnect(error),
@@ -416,6 +524,8 @@ module.exports = {
   loadCursor,
   saveCursor,
   CURSOR_KEY,
+  buildEventKey,
+  claimPaymentEvent,
   watchAccount,
   syncWatchedAccounts,
   reconnectDelay,
