@@ -17,9 +17,11 @@ const { setMetricsSources, startMetricsServer } = require('./src/metrics');
 const { poolGet, poolRun } = require('./src/db');
 const {
   dispatchPaymentWebhooks,
+  dispatchOutboxEvent,
   startWebhookWorker,
   closeWebhookQueue,
 } = require('./src/webhookWorker');
+const { relayOutboxEvents } = require('./src/services/outboxService');
 const {
   horizon,
   createBreaker,
@@ -50,6 +52,7 @@ const parseJitter = (raw, fallback) => {
 };
 
 const POLL_INTERVAL_MS = parsePositiveInt(process.env.POLL_INTERVAL_MS, 60000);
+const OUTBOX_RELAY_INTERVAL_MS = parsePositiveInt(process.env.OUTBOX_RELAY_INTERVAL_MS, 5000);
 
 // Reconnect backoff: base 1s, doubling per attempt, capped at MAX_MS,
 // with bounded downward jitter so reconnects never exceed MAX_MS and
@@ -924,6 +927,27 @@ const main = async () => {
 
   // Start the durable Redis-backed webhook delivery worker.
   startWebhookWorker({ prisma, poolRunFn: poolRun });
+
+  // Drain transactional-outbox rows (#264) into the webhook queue. Skips a tick
+  // if the previous run is still going so slow publishes cannot pile up.
+  let relayRunning = false;
+  setInterval(async () => {
+    if (relayRunning) return;
+    relayRunning = true;
+    try {
+      await relayOutboxEvents(prisma, {
+        publish: (outboxEvent) => dispatchOutboxEvent({
+          prisma,
+          poolGetFn: poolGet,
+          outboxEvent,
+        }),
+      });
+    } catch (err) {
+      logger.error(`[outbox] Relay tick failed: ${err?.message || err}`);
+    } finally {
+      relayRunning = false;
+    }
+  }, OUTBOX_RELAY_INTERVAL_MS);
 
   // Periodically check for newly registered accounts
   pollInterval = setInterval(syncWatchedAccounts, POLL_INTERVAL_MS);

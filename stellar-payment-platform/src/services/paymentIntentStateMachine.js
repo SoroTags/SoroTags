@@ -1,6 +1,36 @@
 'use strict';
 
 const { ApiError } = require('../errors');
+const { appendOutboxEvent } = require('./outboxService');
+
+const PAYMENT_INTENT_STATUS_EVENT = 'payment_intent.status_changed';
+
+/**
+ * Builds the outbox event for a committed payment intent status change (#264).
+ * Must be appended inside the same transaction as the status write.
+ *
+ * @param {object} intent - the intent as read inside the transaction
+ * @param {string} previousStatus
+ * @param {string} nextStatus
+ * @returns {object} event for appendOutboxEvent
+ */
+function buildPaymentIntentStatusEvent(intent, previousStatus, nextStatus) {
+  return {
+    aggregateType: 'payment_intent',
+    aggregateId: intent.id,
+    eventType: PAYMENT_INTENT_STATUS_EVENT,
+    payload: {
+      id: intent.id,
+      external_id: intent.externalId ?? null,
+      from: intent.from ?? null,
+      to: intent.to ?? null,
+      amount: intent.amount ?? null,
+      asset: intent.asset ?? null,
+      previous_status: previousStatus,
+      status: nextStatus,
+    },
+  };
+}
 
 /**
  * Valid state transitions for a payment intent.
@@ -152,7 +182,7 @@ async function updatePaymentIntentStatusTx(prisma, { id, to, data = {} }) {
   return prisma.$transaction(async (tx) => {
     const current = await tx.paymentIntent.findUnique({
       where: { id },
-      select: { id: true, status: true },
+      select: { id: true, status: true, externalId: true, from: true, to: true, amount: true, asset: true },
     });
 
     if (!current) {
@@ -172,6 +202,8 @@ async function updatePaymentIntentStatusTx(prisma, { id, to, data = {} }) {
         `Payment intent ${id} was modified concurrently; status transition to ${to} rejected`
       );
     }
+
+    await appendOutboxEvent(tx, buildPaymentIntentStatusEvent(current, current.status, to));
 
     return tx.paymentIntent.findUnique({ where: { id } });
   });
@@ -194,7 +226,16 @@ async function cancelPaymentIntent(prisma, { id, reason } = {}) {
   return prisma.$transaction(async (tx) => {
     const current = await tx.paymentIntent.findUnique({
       where: { id },
-      select: { id: true, status: true, metadata: true },
+      select: {
+        id: true,
+        status: true,
+        metadata: true,
+        externalId: true,
+        from: true,
+        to: true,
+        amount: true,
+        asset: true,
+      },
     });
 
     if (!current) {
@@ -235,6 +276,8 @@ async function cancelPaymentIntent(prisma, { id, reason } = {}) {
       );
     }
 
+    await appendOutboxEvent(tx, buildPaymentIntentStatusEvent(current, current.status, 'CANCELLED'));
+
     return tx.paymentIntent.findUnique({ where: { id } });
   });
 }
@@ -251,4 +294,6 @@ module.exports = {
   updatePaymentIntentStatus,
   updatePaymentIntentStatusTx,
   cancelPaymentIntent,
+  buildPaymentIntentStatusEvent,
+  PAYMENT_INTENT_STATUS_EVENT,
 };

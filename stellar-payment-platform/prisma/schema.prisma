@@ -256,3 +256,25 @@ model ActivityLog {
   @@index([userId, createdAt])
   @@map("activity_logs")
 }
+
+// Transactional outbox for payment-state notifications. A row is written in the
+// same DB transaction as the state change it describes, so the change and its
+// notification commit or roll back together. The outbox relay (horizonListener)
+// drains `pending` rows into the webhook delivery queue and marks them `published`.
+model OutboxEvent {
+  id            String    @id @default(uuid())
+  aggregateType String    @map("aggregate_type")
+  aggregateId   String    @map("aggregate_id")
+  eventType     String    @map("event_type")
+  payload       Json
+  // Lifecycle: pending → published
+  status        String    @default("pending")
+  attemptCount  Int       @default(0) @map("attempt_count")
+  lastError     String?   @map("last_error")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  publishedAt   DateTime? @map("published_at")
+
+  // The relay polls WHERE status = 'pending' ORDER BY created_at.
+  @@index([status, createdAt])
+  @@map("outbox_events")
+}

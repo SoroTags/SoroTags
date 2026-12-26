@@ -9,8 +9,13 @@ const mockPaymentIntent = {
   create: jest.fn(),
 };
 
+const mockOutboxEvent = {
+  create: jest.fn(),
+};
+
 const mockPrisma = {
   paymentIntent: mockPaymentIntent,
+  outboxEvent: mockOutboxEvent,
   $transaction: jest.fn(async (arg) =>
     typeof arg === 'function' ? arg(mockPrisma) : Promise.all(arg)
   ),
