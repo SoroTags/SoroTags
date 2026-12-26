@@ -30,6 +30,12 @@ const { idempotencyMiddleware } = require('../../../middleware/idempotency');
 const { ACTIVITY_ACTIONS, recordActivity, logMany } = require('../../services/activityService');
 const { PRIMARY_USERNAME_ORDER, maskIp } = require('../../utils');
 const { paginatedResponse } = require('../../pagination');
+const { z } = require('zod');
+const { reconcilePaymentIntentsFromChain } = require('../../services/paymentIntentReconciliation');
+
+const reconcilePaymentIntentsBodySchema = z.object({
+  start_ledger: z.number().int().positive(),
+});
 
 
 module.exports = (redisClient) => {
@@ -56,6 +62,59 @@ module.exports = (redisClient) => {
   };
 
   registerAdminExport(router, adminAuth, getPrisma);
+
+  /**
+   * @openapi
+   * /admin/payment-intents/reconcile:
+   *   post:
+   *     tags:
+   *       - v1
+   *     summary: Reconcile payment intents against observed payment_router events
+   *     description: >
+   *       Fetches `routed` events from the configured payment_router contract starting at
+   *       `start_ledger` and completes the single PENDING/PROCESSING intent whose sender,
+   *       recipient and amount match each event. Ambiguous or unmatched events are left
+   *       untouched. Re-running is safe. Soroban RPC only retains recent ledgers, so
+   *       `start_ledger` must fall inside the RPC retention window.
+   *     parameters:
+   *       - in: header
+   *         name: x-api-key
+   *         required: true
+   *         schema:
+   *           type: string
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             type: object
+   *             required: [start_ledger]
+   *             properties:
+   *               start_ledger:
+   *                 type: integer
+   *                 minimum: 1
+   *     responses:
+   *       200:
+   *         description: Reconciliation summary
+   *       401:
+   *         description: Missing or invalid admin API key
+   *       502:
+   *         description: Failed to fetch contract events from Soroban RPC
+   *       503:
+   *         description: payment_router contract ID is not configured
+   */
+  router.post(
+    '/admin/payment-intents/reconcile',
+    adminAuth,
+    validateSchema({ body: reconcilePaymentIntentsBodySchema }),
+    asyncHandler(async (req, res) => {
+      const { prisma } = getPrisma();
+      const summary = await reconcilePaymentIntentsFromChain(prisma, {
+        startLedger: req.body.start_ledger,
+      });
+      return res.status(200).json({ ok: true, data: summary });
+    }),
+  );
 
 /**
  * @openapi
