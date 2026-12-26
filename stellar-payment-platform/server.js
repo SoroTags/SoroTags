@@ -19,7 +19,6 @@ const { schedulePoolMonitoring } = require("./src/db-pool-monitor");
 const { correlationId } = require("./middleware/correlation");
 const { idempotencyMiddleware } = require("./middleware/idempotency");
 const Filter = require("bad-words");
-const timeout = require("connect-timeout");
 const compression = require("compression");
 const { verifyMultiSignerThreshold } = require("./src/multisigner-verifier");
 const { poolGet, poolRun, poolAll } = require("./src/db");
@@ -40,6 +39,10 @@ const {
 const { ApiError, errorBody } = require("./src/errors");
 const { requireJson } = require("./src/middleware/requireJson");
 const { bodySizeLimit } = require("./src/middleware/bodyLimit");
+const {
+  requestDeadline,
+  resolveDeadlineMs,
+} = require("./src/middleware/requestDeadline");
 const { apiVersion } = require("./src/middleware/apiVersion");
 const { metricsAuth } = require("./src/middleware/metricsAuth");
 const { deprecationMiddleware } = require("./src/middleware/deprecation");
@@ -114,14 +117,14 @@ app.use(pinoHttp({ logger, autoLogging: false })); // Use autoLogging: false if 
 app.disable("x-powered-by");
 app.use(securityMiddleware);
 
-app.use(timeout("10s"));
-app.use((err, req, res, next) => {
-  if (req.timedout) {
-    logger.error(err, `[Correlation ID: ${req.correlationId}] Request Timeout`);
-    return next(new ApiError("SERVICE_UNAVAILABLE", undefined, { cause: err }));
-  }
-  next(err);
-});
+// #271 — One overall deadline per request (REQUEST_DEADLINE_MS, default 10s).
+// Replaces connect-timeout, which only flagged the request and did not stop
+// the handler or guarantee a single response.
+app.use(
+  requestDeadline({
+    ms: resolveDeadlineMs(process.env.REQUEST_DEADLINE_MS),
+  }),
+);
 
 app.set("query parser", "simple");
 const PORT = process.env.PORT || 5000;
