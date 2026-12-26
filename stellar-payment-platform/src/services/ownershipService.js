@@ -3,8 +3,11 @@
 /**
  * Proves that a caller controls the Stellar account behind a username.
  *
- * The caller signs `${operation}:${username}` with the account key.  Three
- * verification paths are accepted:
+ * The caller signs `${operation}:${username}:${issuedAt}` with the account key,
+ * where `issuedAt` is Unix time in milliseconds and must be within
+ * OWNERSHIP_PROOF_TTL_MS of the server clock. Stale proofs are rejected (401),
+ * so every sensitive action needs a freshly signed proof. Three verification
+ * paths are accepted:
  *
  * 1. **Freighter / single-signer** – a base64-encoded Ed25519 signature
  *    created by the account's master key.
@@ -28,6 +31,13 @@ const { prisma } = require('../../prismaClient');
 const { poolGet } = require('../db');
 const { verifyMultiSignerThreshold, fetchAccountSigners } = require('../multisigner-verifier');
 const { normalizeNameTag, shouldFallbackToLocalRegistry } = require('../utils');
+
+// Ownership proofs are signed over `${operation}:${username}:${issuedAt}`, where
+// `issuedAt` is the client's Unix time in milliseconds. A proof older than
+// OWNERSHIP_PROOF_TTL_MS is rejected, so a captured signature cannot be replayed
+// indefinitely; the caller must sign a fresh one (renewal) for each sensitive action.
+const OWNERSHIP_PROOF_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const OWNERSHIP_PROOF_MAX_CLOCK_SKEW_MS = 60 * 1000; // tolerate client clocks ahead of server
 
 const DEFAULT_SIGNER_CACHE_TTL_MS = 60 * 1000; // 60 seconds
 const SIGNER_CACHE_TTL_MS =
@@ -303,6 +313,35 @@ const isSignerAddressArray = (value) =>
   value.every((v) => typeof v === 'string' && StrKey.isValidEd25519PublicKey(v));
 
 /**
+ * Validates the proof timestamp and returns it as a canonical integer string
+ * (the exact text that is signed). Rejects proofs that are stale or too far in
+ * the future.
+ * @returns {string} canonical issuedAt
+ * @throws {Error} with `statusCode` set on any failure
+ */
+const normalizeProofIssuedAt = (rawIssuedAt, nowMs) => {
+  if (rawIssuedAt === undefined || rawIssuedAt === null || rawIssuedAt === '') {
+    throw httpError('Missing required field: issuedAt.', 400);
+  }
+  const issuedAt =
+    typeof rawIssuedAt === 'number'
+      ? rawIssuedAt
+      : typeof rawIssuedAt === 'string' && /^\d+$/.test(rawIssuedAt.trim())
+        ? Number(rawIssuedAt.trim())
+        : NaN;
+  if (!Number.isSafeInteger(issuedAt) || issuedAt <= 0) {
+    throw httpError('Invalid field: issuedAt must be a Unix timestamp in milliseconds.', 400);
+  }
+  if (issuedAt - nowMs > OWNERSHIP_PROOF_MAX_CLOCK_SKEW_MS) {
+    throw httpError('Ownership proof issuedAt is in the future.', 401);
+  }
+  if (nowMs - issuedAt > OWNERSHIP_PROOF_TTL_MS) {
+    throw httpError('Ownership proof has expired; sign a new proof and retry.', 401);
+  }
+  return String(issuedAt);
+};
+
+/**
  * @returns {Promise<{username: string, address: string}>} the authenticated user
  * @throws {Error} with `statusCode` set on any failure
  */
@@ -310,9 +349,11 @@ const authenticateUsernameOwner = async ({
   username: rawUsername,
   signature: rawSignature,
   signerAddress: rawSignerAddress,
+  issuedAt: rawIssuedAt,
   operation = 'webhook',
   redisClient,
   ttlMs,
+  now = Date.now,
 }) => {
   const username = typeof rawUsername === 'string' ? rawUsername.trim() : '';
   const signerAddress =
@@ -338,12 +379,15 @@ const authenticateUsernameOwner = async ({
     (Array.isArray(signature) && signature.length === 0);
   if (isMissing) throw httpError('Missing required field: signature.', 400);
 
+  // Checked before any DB or Horizon lookup so stale proofs are cheap to reject.
+  const issuedAt = normalizeProofIssuedAt(rawIssuedAt, now());
+
   const normalizedUsername = normalizeNameTag(username).toLowerCase();
   const userRecord = await findUserRecord(normalizedUsername);
 
   if (!userRecord) throw httpError('Username not registered.', 404);
 
-  const message = `${operation}:${normalizedUsername}`;
+  const message = `${operation}:${normalizedUsername}:${issuedAt}`;
 
   // ── Path 1: multi-sig with an array of co-signer addresses ─────────────
   // Caller provides multiple signer public keys to satisfy a threshold
@@ -391,7 +435,10 @@ const authenticateUsernameOwner = async ({
 
 module.exports = {
   authenticateUsernameOwner,
+  normalizeProofIssuedAt,
   verifyFreighterSignedMessage,
+  OWNERSHIP_PROOF_TTL_MS,
+  OWNERSHIP_PROOF_MAX_CLOCK_SKEW_MS,
   getCachedAccountSigners,
   setSignerRedisClient,
   clearSignerCache,
