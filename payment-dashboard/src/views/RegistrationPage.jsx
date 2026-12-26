@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -13,6 +13,80 @@ const registrationSchema = z.object({
     .regex(/^[a-zA-Z0-9_-]+$/, 'Username may only contain letters, numbers, hyphens, and underscores.')
     .transform((value) => value.toLowerCase()),
 });
+
+/**
+ * Supported payment assets and their maximum decimal precision.
+ * `precision` is the number of digits allowed after the decimal separator.
+ * @type {ReadonlyArray<{code: string, issuer: string, precision: number}>}
+ */
+const PAYMENT_ASSETS = Object.freeze([
+  { code: 'XLM', issuer: 'native', precision: 7 },
+  { code: 'USDC', issuer: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN', precision: 7 },
+  { code: 'EURC', issuer: 'GDHU6WRG4IEQXM5NZ4BMPKOXHW76MZM4Y2IEMFDVXBSDP6SJY4ITNPP2', precision: 7 },
+]);
+
+const DEFAULT_ASSET_CODE = 'XLM';
+
+/**
+ * Generates a random idempotency key for a payment submission.
+ * Uses the Web Crypto API when available and falls back to a timestamp-based key.
+ * @returns {string}
+ */
+function generateIdempotencyKey() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `pay-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * Validates a payment amount string against the selected asset's precision.
+ * @param {string} rawAmount
+ * @param {{code: string, precision: number} | undefined} asset
+ * @returns {{valid: boolean, error: string, normalized: string}}
+ */
+function validatePaymentAmount(rawAmount, asset) {
+  const trimmed = typeof rawAmount === 'string' ? rawAmount.trim() : '';
+
+  if (!asset) {
+    return { valid: false, error: 'Select an asset before entering an amount.', normalized: '' };
+  }
+
+  if (!trimmed) {
+    return { valid: false, error: 'Enter a payment amount.', normalized: '' };
+  }
+
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) {
+    return {
+      valid: false,
+      error: 'Amount must be a positive number (digits and at most one decimal point).',
+      normalized: '',
+    };
+  }
+
+  const [whole, fraction = ''] = trimmed.split('.');
+  const numericValue = Number(trimmed);
+
+  if (!Number.isFinite(numericValue) || numericValue <= 0) {
+    return { valid: false, error: 'Amount must be greater than zero.', normalized: '' };
+  }
+
+  if (fraction.length > asset.precision) {
+    return {
+      valid: false,
+      error: `${asset.code} supports at most ${asset.precision} decimal places.`,
+      normalized: '',
+    };
+  }
+
+  const normalizedFraction = fraction.replace(/0+$/, '');
+  const normalizedWhole = whole.replace(/^0+(?=\d)/, '');
+  const normalized = normalizedFraction
+    ? `${normalizedWhole}.${normalizedFraction}`
+    : normalizedWhole;
+
+  return { valid: true, error: '', normalized };
+}
 
 /**
  * @typedef {Object} RegistrationPageProps
@@ -59,6 +133,16 @@ function RegistrationPage({
     resolver: zodResolver(registrationSchema),
     mode: 'onSubmit',
   });
+  const [assetCode, setAssetCode] = useState(DEFAULT_ASSET_CODE);
+  const [assetError, setAssetError] = useState("");
+  const [amount, setAmount] = useState("");
+  const [amountError, setAmountError] = useState("");
+  // Stable idempotency key reused across retries of the same payment submission.
+  const idempotencyKeyRef = useRef(generateIdempotencyKey());
+
+  const selectedAsset = PAYMENT_ASSETS.find((asset) => asset.code === assetCode);
+  const amountValidation = validatePaymentAmount(amount, selectedAsset);
+  const canSubmitPayment = Boolean(selectedAsset) && amountValidation.valid;
 
   const walletLabel = userPublicKey
     ? `Connected: ${userPublicKey.substring(0, 5)}...${userPublicKey.substring(51)}`
@@ -160,6 +244,21 @@ function RegistrationPage({
     }
     setMemoError("");
 
+    // Validate asset selection and amount precision before signing.
+    if (!selectedAsset) {
+      setAssetError("Select a supported asset.");
+      setStatusMessage("Select a supported asset before submitting.", "error");
+      return;
+    }
+    setAssetError("");
+
+    if (!amountValidation.valid) {
+      setAmountError(amountValidation.error);
+      setStatusMessage(amountValidation.error, "error");
+      return;
+    }
+    setAmountError("");
+
     setIsSubmitting(true);
     // 3. Removed the hardcoded Freighter text
     setStatusMessage(
@@ -244,17 +343,25 @@ function RegistrationPage({
 
     setStatusMessage("Submitting your registration...", "neutral");
 
+    // Reuse the same idempotency key across retries of this submission.
+    const idempotencyKey = idempotencyKeyRef.current;
+
     try {
       fetch(`${API_BASE}/register`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
         },
         body: JSON.stringify({
           username: cleaned.toLowerCase(),
           address: userPublicKey,
           signature,
           signerAddress,
+          asset: selectedAsset.code,
+          assetIssuer: selectedAsset.issuer,
+          amount: amountValidation.normalized,
+          idempotencyKey,
           ...(memoType && memo && { memo_type: memoType, memo }),
         }),
       })
@@ -303,6 +410,8 @@ function RegistrationPage({
           if (data === null) {
             return;
           }
+          // Confirmed success: rotate the idempotency key for any future submission.
+          idempotencyKeyRef.current = generateIdempotencyKey();
           setStatusMessage("Username reserved and saved.", "success");
 
           setTimeout(() => {
@@ -313,7 +422,11 @@ function RegistrationPage({
         })
         .catch((error) => {
           const message = error instanceof Error ? error.message : String(error);
-          setStatusMessage(message || "Registration failed.", "error");
+          // Keep the same idempotency key so the user can safely retry.
+          setStatusMessage(
+            `${message || "Registration failed."} You can retry safely; the same idempotency key will be reused.`,
+            "error",
+          );
         })
         .finally(() => {
           setIsSubmitting(false);
@@ -324,6 +437,13 @@ function RegistrationPage({
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleResetPayment = () => {
+    idempotencyKeyRef.current = generateIdempotencyKey();
+    setAmount("");
+    setAmountError("");
+    setStatusMessage("Payment form reset. A new idempotency key will be used.", "neutral");
   };
 
   return (
@@ -424,13 +544,69 @@ function RegistrationPage({
             </label>
           )}
 
+          <label className="field">
+            <span>Asset</span>
+            <select
+              value={assetCode}
+              onChange={(event) => {
+                setAssetCode(event.target.value);
+                if (assetError) setAssetError("");
+                // Re-validate the amount against the newly selected asset's precision.
+                const nextAsset = PAYMENT_ASSETS.find(
+                  (asset) => asset.code === event.target.value,
+                );
+                const nextValidation = validatePaymentAmount(amount, nextAsset);
+                setAmountError(nextValidation.valid ? "" : nextValidation.error);
+              }}
+            >
+              <option value="">Select an asset</option>
+              {PAYMENT_ASSETS.map((asset) => (
+                <option key={asset.code} value={asset.code}>
+                  {asset.code}
+                </option>
+              ))}
+            </select>
+            {assetError && <small className="field-error">{assetError}</small>}
+          </label>
+
+          <label className="field">
+            <span>Amount{selectedAsset ? ` (${selectedAsset.code})` : ""}</span>
+            <input
+              type="text"
+              inputMode="decimal"
+              value={amount}
+              onChange={(event) => {
+                const nextAmount = event.target.value;
+                setAmount(nextAmount);
+                const nextValidation = validatePaymentAmount(nextAmount, selectedAsset);
+                setAmountError(nextValidation.valid ? "" : nextValidation.error);
+              }}
+              placeholder={
+                selectedAsset
+                  ? `Up to ${selectedAsset.precision} decimal places`
+                  : "Select an asset first"
+              }
+              disabled={!selectedAsset}
+            />
+            {amountError && <small className="field-error">{amountError}</small>}
+          </label>
+
           <button
             type="submit"
             className="primary-button"
-            disabled={isSubmitting}
+            disabled={isSubmitting || !canSubmitPayment}
             aria-busy={isSubmitting ? "true" : "false"}
           >
             {isSubmitting ? "Registering..." : "Register username"}
+          </button>
+
+          <button
+            type="button"
+            className="link-button"
+            onClick={handleResetPayment}
+            disabled={isSubmitting}
+          >
+            Reset payment
           </button>
 
           {status.text && (

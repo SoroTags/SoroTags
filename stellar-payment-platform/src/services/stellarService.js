@@ -235,6 +235,38 @@ async function loadAccount(accountId, options = {}) {
 }
 
 /**
+ * Check whether an account has an on-chain record on Horizon.
+ *
+ * Performs a GET to `${HORIZON_BASE}/accounts/${address}`:
+ *   - 200 -> resolves to `true`
+ *   - 404 -> resolves to `false`
+ *   - any other error -> rethrown
+ *
+ * Wrapped in a circuit breaker so repeated Horizon failures fast-fail.
+ */
+const accountExistsBreaker = createBreaker(async (address) => {
+  const url = `${HORIZON_BASE.replace(/\/$/, '')}/accounts/${encodeURIComponent(address)}`;
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+  });
+
+  if (response.status === 200) return true;
+  if (response.status === 404) return false;
+
+  const body = await response.text().catch(() => '');
+  const err = new Error(
+    `Horizon account lookup failed for ${address}: HTTP ${response.status}${body ? ` - ${body}` : ''}`,
+  );
+  err.status = response.status;
+  throw err;
+});
+
+async function accountExists(address) {
+  return accountExistsBreaker.fire(address);
+}
+
+/**
  * Fetch a single transaction by hash.
  */
 const fetchTransactionBreaker = createBreaker(
@@ -360,6 +392,7 @@ module.exports = {
 
   // Circuit-breaker–wrapped helpers
   loadAccount,
+  accountExists,
   fetchTransaction,
   fetchPaymentsForTransaction,
   fetchPaymentsForAccount,

@@ -21,8 +21,14 @@ jest.mock('@stellar/stellar-sdk', () => {
   const mockLedgersCall = jest.fn();
   const mockLedgers = jest.fn().mockReturnValue({ latest: jest.fn().mockReturnValue({ call: mockLedgersCall }) });
 
+  const mockAccountCall = jest.fn();
+  const mockAccounts = jest.fn().mockReturnValue({
+    accountId: jest.fn().mockReturnValue({ call: mockAccountCall }),
+  });
+
   const mockServerInstance = {
     loadAccount: jest.fn(),
+    accounts: mockAccounts,
     payments: mockPayments,
     transactions: mockTransactions,
     ledgers: mockLedgers,
@@ -38,6 +44,7 @@ jest.mock('@stellar/stellar-sdk', () => {
     __mockCallFn: mockCallFn,
     __mockTransactionCall: mockTransactionCall,
     __mockLedgersCall: mockLedgersCall,
+    __mockAccountCall: mockAccountCall,
   };
 });
 
@@ -51,9 +58,10 @@ jest.mock('../src/logger', () => ({
   httpLogger: (req, res, next) => next(),
 }));
 
-const { __mockServer, __mockCallFn, __mockTransactionCall } = require('@stellar/stellar-sdk');
+const { __mockServer, __mockCallFn, __mockTransactionCall, __mockAccountCall } = require('@stellar/stellar-sdk');
 const {
   loadAccount,
+  accountExists,
   fetchTransaction,
   fetchPaymentsForTransaction,
   fetchPaymentsForAccount,
@@ -197,6 +205,41 @@ describe('StellarService — Circuit Breaker', () => {
       } catch (err) {
         expect(err.code).toBe('EOPENBREAKER');
       }
+    });
+  });
+
+  describe('accountExists', () => {
+    it('returns true when Horizon responds with 200', async () => {
+      __mockAccountCall.mockResolvedValue({ id: 'GABC', sequence: '1' });
+
+      const result = await accountExists('GABC');
+
+      expect(result).toBe(true);
+      expect(__mockServer.accounts).toHaveBeenCalledWith();
+    });
+
+    it('returns false when Horizon responds with 404', async () => {
+      const error = new Error('Not found');
+      error.response = { status: 404 };
+      __mockAccountCall.mockRejectedValue(error);
+
+      const result = await accountExists('GABC');
+
+      expect(result).toBe(false);
+    });
+
+    it('propagates non-404 errors', async () => {
+      const error = new Error('Service unavailable');
+      error.response = { status: 503 };
+      __mockAccountCall.mockRejectedValue(error);
+
+      await expect(accountExists('GABC')).rejects.toThrow('Service unavailable');
+    });
+
+    it('propagates errors without a response object', async () => {
+      __mockAccountCall.mockRejectedValue(new Error('ECONNREFUSED'));
+
+      await expect(accountExists('GABC')).rejects.toThrow('ECONNREFUSED');
     });
   });
 

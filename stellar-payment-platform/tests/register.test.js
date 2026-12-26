@@ -95,6 +95,13 @@ jest.mock('../src/services/activityService', () => ({
   serializeActivity: jest.fn((r) => r),
 }));
 
+// Mock stellarService so registration tests control account existence checks
+// (issue #130) without hitting Horizon.
+const mockAccountExists = jest.fn();
+jest.mock('../src/services/stellarService', () => ({
+  accountExists: mockAccountExists,
+}));
+
 jest.mock('pdfkit', () => jest.fn());
 
 process.env.NODE_ENV = 'test';
@@ -121,6 +128,9 @@ function makeRegisterPayload(overrides = {}) {
 describe('POST /api/v1/register — is_primary field (issue #76)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+
+    // Default: the Stellar account exists on the network
+    mockAccountExists.mockResolvedValue(true);
 
     // Default: no existing users for the address
     mockCount.mockResolvedValue(0);
@@ -319,6 +329,7 @@ describe('POST /api/v1/register — is_primary field (issue #76)', () => {
 describe('POST /api/v1/register — validation and conflict handling', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockAccountExists.mockResolvedValue(true);
     mockCount.mockResolvedValue(0);
     mockCreate.mockResolvedValue({ username: 'alice123', address: VALID_ADDRESS });
     mockFindFirst.mockResolvedValue(null);
@@ -414,6 +425,7 @@ describe('POST /api/v1/register — validation and conflict handling', () => {
 describe('POST /register — reserved usernames (issue #8)', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockAccountExists.mockResolvedValue(true);
     mockCount.mockResolvedValue(0);
     mockFindFirst.mockResolvedValue(null);
     mockCreate.mockResolvedValue({ username: 'alice123', address: VALID_ADDRESS });
@@ -475,6 +487,7 @@ describe('POST /api/v1/register — Location header (issue #199)', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockAccountExists.mockResolvedValue(true);
     mockCount.mockResolvedValue(0);
     mockFindFirst.mockResolvedValue(null);
     mockCreate.mockResolvedValue({
@@ -533,5 +546,49 @@ describe('POST /api/v1/register — Location header (issue #199)', () => {
       is_primary: expect.any(Boolean),
       federation_address: expect.stringContaining('alice123'),
     });
+  });
+});
+
+describe('POST /api/v1/register — Stellar account existence (issue #130)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockCount.mockResolvedValue(0);
+    mockFindFirst.mockResolvedValue(null);
+    mockCreate.mockResolvedValue({
+      username: 'alice123',
+      address: VALID_ADDRESS,
+      isPrimary: true,
+    });
+  });
+
+  it('returns 400 INVALID_INPUT when the Stellar account does not exist on the network', async () => {
+    mockAccountExists.mockResolvedValue(false);
+
+    const res = await request(app)
+      .post('/api/v1/register')
+      .set('Content-Type', 'application/json')
+      .send(makeRegisterPayload({ username: 'alice123' }));
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatchObject({
+      code: 'INVALID_INPUT',
+      message: 'Stellar account does not exist on network',
+    });
+    expect(mockAccountExists).toHaveBeenCalledWith(VALID_ADDRESS);
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  it('registers successfully when the Stellar account exists on the network', async () => {
+    mockAccountExists.mockResolvedValue(true);
+
+    const res = await request(app)
+      .post('/api/v1/register')
+      .set('Content-Type', 'application/json')
+      .send(makeRegisterPayload({ username: 'alice123' }));
+
+    expect(res.status).toBe(201);
+    expect(res.body.ok).toBe(true);
+    expect(mockAccountExists).toHaveBeenCalledWith(VALID_ADDRESS);
+    expect(mockCreate).toHaveBeenCalled();
   });
 });
