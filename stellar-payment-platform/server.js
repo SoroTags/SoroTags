@@ -26,6 +26,9 @@ const {
 const { correlationId } = require("./middleware/correlation");
 const { idempotencyMiddleware } = require("./middleware/idempotency");
 const Filter = require("bad-words");
+const {
+  createRequestDeadlineMiddleware,
+} = require("./src/middleware/requestDeadline");
 const compression = require("compression");
 const { verifyMultiSignerThreshold } = require("./src/multisigner-verifier");
 const { poolGet, poolRun, poolAll } = require("./src/db");
@@ -46,10 +49,6 @@ const {
 const { ApiError, errorBody } = require("./src/errors");
 const { requireJson } = require("./src/middleware/requireJson");
 const { bodySizeLimit } = require("./src/middleware/bodyLimit");
-const {
-  requestDeadline,
-  resolveDeadlineMs,
-} = require("./src/middleware/requestDeadline");
 const { apiVersion } = require("./src/middleware/apiVersion");
 const { metricsAuth } = require("./src/middleware/metricsAuth");
 const { deprecationMiddleware } = require("./src/middleware/deprecation");
@@ -180,14 +179,10 @@ const shutdownController = createShutdownController({
 });
 app.use(shutdownController.middleware());
 
-// #271 — One overall deadline per request (REQUEST_DEADLINE_MS, default 10s).
+// #271 — One overall deadline per request (API_REQUEST_DEADLINE_MS, default 10s).
 // Replaces connect-timeout, which only flagged the request and did not stop
 // the handler or guarantee a single response.
-app.use(
-  requestDeadline({
-    ms: resolveDeadlineMs(process.env.REQUEST_DEADLINE_MS),
-  }),
-);
+app.use(createRequestDeadlineMiddleware({ logger }));
 
 app.set("query parser", "simple");
 const PORT = process.env.PORT || 5000;

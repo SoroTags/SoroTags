@@ -22,6 +22,7 @@ const ERROR_CODES = {
   INTERNAL_ERROR: 500,
   UPSTREAM_ERROR: 502,
   SERVICE_UNAVAILABLE: 503,
+  GATEWAY_TIMEOUT: 504,
 };
 
 /**
@@ -44,6 +45,7 @@ const DEFAULT_MESSAGES = {
   INTERNAL_ERROR: 'Internal Server Error',
   UPSTREAM_ERROR: 'Upstream request failed',
   SERVICE_UNAVAILABLE: 'Service Unavailable',
+  GATEWAY_TIMEOUT: 'Request deadline exceeded',
 };
 
 /**
