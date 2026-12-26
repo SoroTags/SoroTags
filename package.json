@@ -8,6 +8,7 @@
     "lint": "eslint .",
     "prepare": "husky",
     "load:test": "artillery run artillery.yml",
+    "validate:postman": "node scripts/validate-postman.js",
     "generate:bindings": "bash scripts/generate-bindings.sh",
     "prisma:deploy": "prisma migrate deploy",
     "test:unit": "npm --prefix stellar-payment-platform test -- --testPathPattern=tests/unit --passWithNoTests",

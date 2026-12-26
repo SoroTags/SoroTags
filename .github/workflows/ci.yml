@@ -97,6 +97,24 @@ jobs:
           fi
           echo "Postgres image is pinned to ${EXPECTED_PG_TAG}"
 
+  postman-collection-check:
+    name: Validate Postman Collection (#135)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate example responses
+        run: npm run validate:postman
+
+      - name: Validate with Newman
+        run: npx --yes newman@latest run docs/api-collections/Stellar-Tags-API.postman_collection.json --suppress-exit-code
+
   openapi-spec-check:
     name: Validate OpenAPI Spec (#253)
     runs-on: ubuntu-latest
