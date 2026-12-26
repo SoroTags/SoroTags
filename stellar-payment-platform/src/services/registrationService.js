@@ -5,6 +5,7 @@ const { logger } = require('../logger');
 const { recordActivity, ACTIVITY_ACTIONS } = require('./activityService');
 const { authenticateUsernameOwner } = require('./ownershipService');
 const { normalizeNameTag } = require('../utils');
+const { isReservedUsername, RESERVED_USERNAME_MESSAGE } = require('../schemas/userSchemas');
 const { ApiError } = require('../errors');
 
 async function transferAccount(username, oldAddress, newAddress, oldSignature, newSignature) {
@@ -223,8 +224,123 @@ async function removeOwnedAlias({ username, signature, signerAddress, issuedAt, 
   };
 }
 
+/**
+ * Renames an owned tag (username) to a new local part on the same domain.
+ *
+ * Collision-safe: the target is checked against every row, including
+ * soft-deleted ones, because `username` is the primary key and a deleted
+ * name still occupies it. The check and the update run in one transaction,
+ * and a concurrent claim of the same name is rejected by the primary-key
+ * constraint (P2002), which is mapped to 409. The owner's signature is taken
+ * over `rename_to:<newTag>`, so it authorises exactly this target and cannot
+ * be replayed to rename to a different one.
+ *
+ * Primary status and the owning address are preserved. Child rows (webhooks,
+ * activity logs) follow the rename through their ON UPDATE CASCADE foreign keys.
+ *
+ * @param {object} params
+ * @param {string} params.username     - Current full tag, e.g. "alice*example.com".
+ * @param {string} params.newUsername  - New local part only, e.g. "alice2".
+ * @param {string|string[]} params.signature
+ * @param {string} [params.signerAddress]
+ * @param {object} [params.req]
+ * @returns {Promise<{username: string, previousUsername: string, address: string, isPrimary: boolean}>}
+ */
+async function renameOwnedTag({ username, newUsername, signature, signerAddress, req }) {
+  if (!username || typeof username !== 'string' || !username.trim()) {
+    throw new ApiError('INVALID_INPUT', 'Username is required');
+  }
+  if (!newUsername || typeof newUsername !== 'string' || !newUsername.trim()) {
+    throw new ApiError('INVALID_INPUT', 'newUsername is required');
+  }
+
+  const currentTag = normalizeNameTag(username).toLowerCase();
+  const separatorIndex = currentTag.indexOf('*');
+  const currentDomain = currentTag.slice(separatorIndex + 1);
+  const newLocalPart = newUsername.trim().toLowerCase();
+
+  // The domain is inherited from the current tag. Accepting a full tag here
+  // would let a rename move a name onto another federation domain.
+  if (newLocalPart.includes('*')) {
+    throw new ApiError('INVALID_INPUT', 'newUsername must be the local part only; the domain cannot change');
+  }
+  if (!/^[a-z0-9-]{3,20}$/.test(newLocalPart)) {
+    throw new ApiError('INVALID_INPUT', 'newUsername must be 3-20 characters: letters, numbers, and hyphens');
+  }
+  if (isReservedUsername(newLocalPart)) {
+    throw new ApiError('FORBIDDEN', RESERVED_USERNAME_MESSAGE);
+  }
+  if (newLocalPart === currentTag.slice(0, separatorIndex)) {
+    throw new ApiError('INVALID_INPUT', 'newUsername must differ from the current username');
+  }
+
+  const newTag = `${newLocalPart}*${currentDomain}`;
+
+  await authenticateUsernameOwner({
+    username: currentTag,
+    signature,
+    signerAddress,
+    operation: `rename_to:${newTag}`,
+  });
+
+  let renamed;
+  try {
+    renamed = await withTransaction(async (tx) => {
+      const existing = await tx.user.findFirst({
+        where: { username: currentTag, deletedAt: null },
+      });
+      if (!existing) {
+        throw new ApiError('NOT_FOUND', 'Username not found or already removed');
+      }
+
+      // Soft-deleted rows hold their name too, so no deletedAt filter here.
+      const taken = await tx.user.findUnique({ where: { username: newTag } });
+      if (taken) {
+        throw new ApiError('CONFLICT', 'Username is already taken. Please choose another.');
+      }
+
+      const { count } = await tx.user.updateMany({
+        where: { username: currentTag, deletedAt: null },
+        data: { username: newTag },
+      });
+      if (count === 0) {
+        throw new ApiError('CONFLICT', 'Username was modified concurrently; rename rejected');
+      }
+
+      return existing;
+    });
+  } catch (error) {
+    if (error.code === 'P2002') {
+      throw new ApiError('CONFLICT', 'Username is already taken. Please choose another.');
+    }
+    throw error;
+  }
+
+  await recordActivity(prisma, {
+    username: newTag,
+    action: ACTIVITY_ACTIONS.USER_RENAMED,
+    metadata: {
+      from_username: currentTag,
+      to_username: newTag,
+      address: renamed.address,
+      is_primary: renamed.isPrimary,
+    },
+    req,
+  });
+
+  logger.info(`Renamed tag ${currentTag} to ${newTag} (address: ${renamed.address})`);
+
+  return {
+    username: newTag,
+    previousUsername: currentTag,
+    address: renamed.address,
+    isPrimary: renamed.isPrimary,
+  };
+}
+
 module.exports = {
   transferAccount,
   removeAlias,
   removeOwnedAlias,
+  renameOwnedTag,
 };
