@@ -7,6 +7,7 @@ import DashboardSkeleton from './components/DashboardSkeleton';
 import Dialog from './components/Dialog';
 import WalletModal from './components/WalletModal';
 import OfflineBanner from './components/OfflineBanner';
+import ServiceDegradedBanner from './components/ServiceDegradedBanner';
 import { HORIZON_BASE, API_BASE, walletKit } from './views/shared';
 
 const loadDashboard = () => import('./views/Dashboard.jsx');
@@ -623,6 +624,7 @@ const [activeView, setActiveView] = useState('dashboard')
       )}
       <OfflineBanner onRecover={loadBalance} />
       <Toaster position="bottom-right" />
+      <ServiceDegradedBanner />
       {dialogs}
     </>
   );
