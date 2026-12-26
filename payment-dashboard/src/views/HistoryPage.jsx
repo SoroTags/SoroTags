@@ -22,6 +22,7 @@ import { NAV_STORAGE_KEY, formatShortAddress, useNavState, useWalletMenu } from 
  * @property {string} [transactionHash]
  * @property {string} asset
  * @property {string} explorerLink
+ * @property {string} [memo]
  */
 
 /**
@@ -48,6 +49,8 @@ import { NAV_STORAGE_KEY, formatShortAddress, useNavState, useWalletMenu } from 
  * @property {string} [asset_code]
  * @property {string} [amount]
  * @property {string} [starting_balance]
+ * @property {string} [memo]
+ * @property {string} [memo_type]
  * @property {AssetBalanceChange[]} [asset_balance_changes]
  */
 
@@ -92,6 +95,8 @@ function HistoryPage({
   const [history, setHistory] = useState([]);
   /** @type {[string | null, (value: string | null | ((prev: string | null) => string | null)) => void]} */
   const [expandedId, setExpandedId] = useState(null);
+  /** @type {[HistoryEntry | null, (value: HistoryEntry | null) => void]} */
+  const [receiptEntry, setReceiptEntry] = useState(null);
   const [refreshIndex, setRefreshIndex] = useState(0);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
@@ -198,6 +203,7 @@ function HistoryPage({
                   transactionHash: record.transaction_hash,
                   asset: "XLM",
                   explorerLink,
+                  memo: normalizeMemo(record),
                 };
               });
             }
@@ -241,6 +247,7 @@ function HistoryPage({
                 transactionHash: record.transaction_hash,
                 asset,
                 explorerLink,
+                memo: normalizeMemo(record),
               },
             ];
           })
@@ -276,11 +283,13 @@ function HistoryPage({
 
   const handlePreviousPage = () => {
     setExpandedId(null);
+    setReceiptEntry(null);
     setPage((current) => Math.max(1, current - 1));
   };
 
   const handleNextPage = () => {
     setExpandedId(null);
+    setReceiptEntry(null);
     setPage((current) => current + 1);
   };
 
@@ -476,6 +485,7 @@ function HistoryPage({
                     <th>Counterparty</th>
                     <th>Direction</th>
                     <th>Amount</th>
+                    <th>Memo</th>
                     <th>Status</th>
                     <th>Details</th>
                   </tr>
@@ -487,6 +497,9 @@ function HistoryPage({
                         <td>{formatShortAddress(entry.counterparty)}</td>
                         <td>{entry.direction}</td>
                         <td>{formatAmountText(entry.amount, locale)}</td>
+                        <td className="history-memo">
+                          {entry.memo ? entry.memo : <span className="memo-empty">—</span>}
+                        </td>
                         <td>{entry.status}</td>
                         <td>
                           <button
@@ -504,7 +517,7 @@ function HistoryPage({
                       </tr>
                       {expandedId === entry.id && (
                         <tr className="details-row">
-                          <td colSpan={5}>
+                          <td colSpan={6}>
                             <div className="details-panel">
                               <div>
                                 <strong>Type:</strong> {entry.type}
@@ -515,6 +528,10 @@ function HistoryPage({
                               </div>
                               <div>
                                 <strong>Asset:</strong> {entry.asset}
+                              </div>
+                              <div>
+                                <strong>Memo:</strong>{" "}
+                                {entry.memo || "None"}
                               </div>
                               <div>
                                 <strong>Time:</strong>{" "}
@@ -536,6 +553,15 @@ function HistoryPage({
                                   </a>
                                 </div>
                               )}
+                              <div>
+                                <button
+                                  type="button"
+                                  className="details-button"
+                                  onClick={() => setReceiptEntry(entry)}
+                                >
+                                  View receipt
+                                </button>
+                              </div>
                             </div>
                           </td>
                         </tr>
@@ -570,6 +596,72 @@ function HistoryPage({
           )}
         </section>
       </main>
+      {receiptEntry && (
+        <div
+          className="receipt-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Transaction receipt"
+        >
+          <div className="receipt-dialog">
+            <div className="receipt-header">
+              <h3>Transaction receipt</h3>
+              <button
+                type="button"
+                className="details-button"
+                onClick={() => setReceiptEntry(null)}
+                aria-label="Close receipt"
+              >
+                Close
+              </button>
+            </div>
+            <div className="receipt-body">
+              <div>
+                <strong>Status:</strong> {receiptEntry.status}
+              </div>
+              <div>
+                <strong>Direction:</strong> {receiptEntry.direction}
+              </div>
+              <div>
+                <strong>Amount:</strong>{" "}
+                {formatAmountText(receiptEntry.amount, locale)}
+              </div>
+              <div>
+                <strong>Asset:</strong> {receiptEntry.asset}
+              </div>
+              <div>
+                <strong>Counterparty:</strong> {receiptEntry.counterparty}
+              </div>
+              <div>
+                <strong>Memo:</strong> {receiptEntry.memo || "None"}
+              </div>
+              <div>
+                <strong>Time:</strong>{" "}
+                {formatTimestamp(receiptEntry.createdAt, timeZone, locale)}
+              </div>
+              <div>
+                <strong>Type:</strong> {receiptEntry.type}
+              </div>
+              <div>
+                <strong>Hash:</strong>{" "}
+                {receiptEntry.transactionHash || "Unavailable"}
+              </div>
+              {receiptEntry.explorerLink && (
+                <div>
+                  <a
+                    className="details-link"
+                    href={receiptEntry.explorerLink}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    View on Stellar Expert
+                  </a>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
       <MobileNav
         active="history"
         onDashboardClick={() => handleNav(onDashboardClick)}
@@ -585,5 +677,23 @@ function HistoryPage({
 }
 import HistoryToolbar from '../components/HistoryToolbar';
 import { useHistoryFilters } from '../utils/historyFilters';
+
+/**
+ * Extracts a displayable memo from a Horizon record, returning undefined when
+ * the record carries no memo (or an empty one).
+ * @param {HorizonRecord} record
+ * @returns {string | undefined}
+ */
+function normalizeMemo(record) {
+  const raw = record?.memo;
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+  const text = String(raw).trim();
+  if (!text) {
+    return undefined;
+  }
+  return text;
+}
 
 export default HistoryPage;

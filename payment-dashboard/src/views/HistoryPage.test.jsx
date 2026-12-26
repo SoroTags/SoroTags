@@ -200,3 +200,119 @@ describe('HistoryPage pagination', () => {
     await waitFor(() => expect(screen.queryByText('Loading transactions...')).toBeNull());
   });
 });
+
+const makeMemoRecord = (id, memo, memoType = 'text') => ({
+  ...makeRecord(id),
+  memo,
+  memo_type: memoType,
+});
+
+const stubHorizon = (records) => {
+  const fetchMock = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => makeHorizonResponse(records, null),
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addListener: noop, removeListener: noop }));
+  return fetchMock;
+};
+
+describe('HistoryPage memos', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('displays the memo for transactions that have one', async () => {
+    stubHorizon([makeMemoRecord(1, 'Rent for January')]);
+
+    renderPage();
+
+    expect(await screen.findByText('Rent for January')).toBeTruthy();
+  });
+
+  it('renders rows without a memo without showing placeholder text', async () => {
+    stubHorizon([makeRecord(1)]);
+
+    renderPage();
+
+    await waitFor(() => expect(screen.queryByText('Loading transactions...')).toBeNull());
+    expect(screen.queryByText('undefined')).toBeNull();
+    expect(screen.queryByText('null')).toBeNull();
+  });
+
+  it('shows both memo and non-memo rows in the same history', async () => {
+    stubHorizon([
+      makeMemoRecord(1, 'Coffee split'),
+      makeRecord(2),
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText('Coffee split')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText('Loading transactions...')).toBeNull());
+  });
+
+  it('includes memo values in the exported CSV', async () => {
+    stubHorizon([
+      makeMemoRecord(1, 'Invoice 42'),
+      makeRecord(2),
+    ]);
+
+    let capturedBlob = null;
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob) => {
+      capturedBlob = blob;
+      return 'blob:mock';
+    });
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      renderPage();
+
+      await screen.findByText('Invoice 42');
+
+      const exportBtn = screen.getByRole('button', { name: /export|csv/i });
+      fireEvent.click(exportBtn);
+
+      await waitFor(() => expect(capturedBlob).not.toBeNull());
+      const csvText = await capturedBlob.text();
+      expect(csvText).toContain('Invoice 42');
+    } finally {
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+    }
+  });
+
+  it('filters transactions by memo text', async () => {
+    stubHorizon([
+      makeMemoRecord(1, 'Rent payment'),
+      makeMemoRecord(2, 'Grocery run'),
+    ]);
+
+    renderPage();
+
+    await screen.findByText('Rent payment');
+
+    const filterInput = screen.getByPlaceholderText(/memo|search|filter/i);
+    fireEvent.change(filterInput, { target: { value: 'Grocery' } });
+
+    await waitFor(() => expect(screen.queryByText('Rent payment')).toBeNull());
+    expect(screen.getByText('Grocery run')).toBeTruthy();
+  });
+
+  it('shows an empty state when no transactions match the memo filter', async () => {
+    stubHorizon([makeMemoRecord(1, 'Rent payment')]);
+
+    renderPage();
+
+    await screen.findByText('Rent payment');
+
+    const filterInput = screen.getByPlaceholderText(/memo|search|filter/i);
+    fireEvent.change(filterInput, { target: { value: 'nonexistent-memo' } });
+
+    await waitFor(() => expect(screen.queryByText('Rent payment')).toBeNull());
+  });
+});

@@ -10,6 +10,58 @@
   line-height: 44px;
 }
 
+/* Memo display: preserve formatting while allowing long values to wrap. */
+.details-panel .details-memo {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* Receipt view: hash/value rows wrap instead of overflowing the panel. */
+.details-panel .receipt-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+.details-panel .receipt-label {
+  flex: 0 0 auto;
+  font-weight: 600;
+}
+
+.details-panel .receipt-value {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  font-family: monospace;
+}
+
+.details-panel .receipt-hash {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  font-family: monospace;
+}
+
+.details-panel .receipt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.details-panel .receipt-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 12px;
+  box-sizing: border-box;
+}
+
 @media (max-width: 600px) {
   .details-row td {
     display: block;
@@ -26,6 +78,29 @@
 
   .details-panel > div {
     word-break: break-all;
+  }
+
+  .details-panel .details-memo {
+    word-break: break-word;
+  }
+
+  .details-panel .receipt-row {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .details-panel .receipt-value {
+    flex: 1 1 auto;
+    width: 100%;
+  }
+
+  .details-panel .receipt-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .details-panel .receipt-action {
+    width: 100%;
   }
 
   .details-button {
