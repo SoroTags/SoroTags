@@ -1,5 +1,6 @@
 const cron = require('node-cron');
 const { logger } = require('./logger');
+const { expireStalePaymentIntents } = require('./services/paymentIntentExpiry');
 
 /**
  * Number of days after which a registration is considered stale.
