@@ -14,6 +14,7 @@ const {
   removeOwnedAlias,
   renameOwnedTag,
 } = require("../../services/registrationService");
+const { computeTermExpiry } = require("../../services/renewalService");
 const { lookupCached, invalidateFederationCache } = require("../../cache");
 const federationCache = require("../../federationCache");
 const {
@@ -276,6 +277,7 @@ router.post(
             username: normalizedUsername,
             address,
             isPrimary,
+            expiresAt: computeTermExpiry(),
             ...(memoType && { memoType, memo }),
           },
         });

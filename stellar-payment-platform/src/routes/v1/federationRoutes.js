@@ -14,6 +14,7 @@ const { federationQuerySchema } = require('../../schemas');
 const { asyncHandler } = require('../../middleware/asyncHandler');
 const { requireJson } = require('../../middleware/requireJson');
 const { verifyFederationDomainOwnership } = require('../../services/federationDomainService');
+const { isExpired } = require('../../services/renewalService');
 
 module.exports = (redisClient) => {
   const router = express.Router();
@@ -43,8 +44,14 @@ router.get(
         const cached = await federationLookupCached(cacheKey, async () => {
           // #613 — an address can have several usernames; a reverse lookup
           // resolves to the primary one.
+          const now = new Date();
           const row = await prisma.user.findFirst({
-            where: { address: { equals: queryValue, mode: 'insensitive' }, deletedAt: null },
+            where: {
+              address: { equals: queryValue, mode: 'insensitive' },
+              deletedAt: null,
+              // Expired tags do not resolve; NULL expiry never lapses.
+              OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+            },
             select: { username: true, address: true, memoType: true, memo: true },
             orderBy: PRIMARY_USERNAME_ORDER,
           });
@@ -80,8 +87,12 @@ router.get(
               username: { equals: queryName, mode: 'insensitive' },
               deletedAt: null,
             },
-            select: { username: true, address: true, memoType: true, memo: true },
+            select: { username: true, address: true, memoType: true, memo: true, expiresAt: true },
           });
+
+          // Check the row before the USER_DATABASE fallback below, so an
+          // expired tag cannot resolve through the static map either.
+          if (row && isExpired(row.expiresAt)) return null;
 
           const address = row?.address || USER_DATABASE[queryName];
           if (!address) return null;

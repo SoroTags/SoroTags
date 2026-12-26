@@ -24,6 +24,7 @@ module.exports = (redisClient) => {
   router.use('/', exportRoutes);
   router.use('/', webhookRoutes(redisClient));
   router.use('/', paymentRoutes(redisClient));
+  router.use('/', require('./renewalRoutes')(redisClient));
   router.use('/', require('./walletChallengeRoutes')());
   router.use('/', statsRoutes(redisClient));
   router.use('/', adminRoutes);
