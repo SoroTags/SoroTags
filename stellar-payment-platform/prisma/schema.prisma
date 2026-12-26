@@ -89,6 +89,9 @@ model Payment {
   transactionHash String?  @map("transaction_hash")
   status          String   @default("completed")
 
+  // One recorded payment per Stellar transaction hash. Nullable hashes are
+  // allowed to repeat because PostgreSQL treats NULLs as distinct in unique indexes.
+  @@unique([transactionHash])
   @@index([createdAt])
   @@index([fromAddress])
   @@index([toAddress])
