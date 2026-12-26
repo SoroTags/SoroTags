@@ -101,6 +101,7 @@ if (horizon && horizon.httpClient && horizon.httpClient.defaults) {
     ...(horizon.httpClient.defaults.headers || {}),
     Connection: horizonAgents.keepAlive ? 'keep-alive' : 'close',
   };
+  horizon.httpClient.defaults.timeout = HORIZON_REQUEST_TIMEOUT_MS;
 }
 
 function getHorizonPoolStats() {
@@ -381,6 +382,7 @@ module.exports = {
   resolveHorizonRequestTimeoutMs,
   HORIZON_KEEP_ALIVE,
   HORIZON_MAX_SOCKETS,
+  HORIZON_REQUEST_TIMEOUT_MS,
   BREAKER_THRESHOLD,
   BREAKER_TIMEOUT,
   BREAKER_RESET_TIMEOUT,
