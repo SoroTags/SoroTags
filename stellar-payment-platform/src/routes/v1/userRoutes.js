@@ -36,6 +36,7 @@ const {
 const {
   ACTIVITY_ACTIONS,
   recordActivity,
+  recordActivityInTransaction,
   listActivity,
   parseDateRange,
   serializeActivity,
@@ -262,24 +263,28 @@ router.post(
         }
       }
 
-      await prisma.user.create({
-        data: {
-          username: normalizedUsername,
-          address,
-          isPrimary,
-          ...(memoType && { memoType, memo }),
-        },
-      });
+      // The registration and its activity record commit or roll back together,
+      // so a failed activity write never leaves a registration without its trail.
+      await withTransaction(async (tx) => {
+        await tx.user.create({
+          data: {
+            username: normalizedUsername,
+            address,
+            isPrimary,
+            ...(memoType && { memoType, memo }),
+          },
+        });
 
-      await recordActivity(prisma, {
-        username: normalizedUsername,
-        action: ACTIVITY_ACTIONS.USER_REGISTERED,
-        metadata: {
-          address,
-          is_primary: isPrimary,
-          ...(memoType && { memo_type: memoType }),
-        },
-        req,
+        await recordActivityInTransaction(tx, {
+          username: normalizedUsername,
+          action: ACTIVITY_ACTIONS.USER_REGISTERED,
+          metadata: {
+            address,
+            is_primary: isPrimary,
+            ...(memoType && { memo_type: memoType }),
+          },
+          req,
+        });
       });
 
       return res.status(201).json({

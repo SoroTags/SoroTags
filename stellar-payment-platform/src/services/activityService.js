@@ -50,6 +50,29 @@ const boundMetadata = (metadata) => {
   }
 };
 
+const buildActivityRow = ({ username, action, metadata = null, req = null }) => ({
+  username,
+  action,
+  metadata: boundMetadata(metadata),
+  ipAddress: req ? clientIp(req) : null,
+});
+
+/**
+ * Writes one activity row inside an existing transaction. Unlike
+ * {@link recordActivity}, failures propagate so the surrounding transaction
+ * rolls back: use this when the event must commit or fail together with the
+ * change it records (e.g. a registration), so no partial state is persisted.
+ *
+ * @param {object} tx - Prisma transaction client.
+ * @param {{username: string, action: string, metadata?: object, req?: object}} event
+ */
+const recordActivityInTransaction = async (tx, event) => {
+  if (!event.username || !event.action) {
+    throw new Error('recordActivityInTransaction requires username and action');
+  }
+  return tx.activityLog.create({ data: buildActivityRow(event) });
+};
+
 /**
  * Writes one activity row. Resolves to null instead of throwing when the write
  * fails, so callers can await it inline without guarding.
@@ -58,14 +81,7 @@ const recordActivity = async (prisma, { username, action, metadata = null, req =
   if (!username || !action) return null;
 
   try {
-    return await prisma.activityLog.create({
-      data: {
-        username,
-        action,
-        metadata: boundMetadata(metadata),
-        ipAddress: req ? clientIp(req) : null,
-      },
-    });
+    return await prisma.activityLog.create({ data: buildActivityRow({ username, action, metadata, req }) });
   } catch (err) {
     logger.error(err, `[activity] Failed to record ${action} for ${username}`);
     return null;
@@ -171,6 +187,7 @@ const serializeActivity = (row) => ({
 module.exports = {
   ACTIVITY_ACTIONS,
   recordActivity,
+  recordActivityInTransaction,
   logMany,
   listActivity,
   parseDateRange,
