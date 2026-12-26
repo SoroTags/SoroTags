@@ -139,6 +139,23 @@ describe('GET /federation — SEP-0002 compliance', () => {
       );
     });
 
+    test('resolves a mixed-case name to the same lowercase record', async () => {
+      prisma.user.findFirst.mockResolvedValue({
+        address: ACCOUNT_ID,
+        memoType: null,
+        memo: null,
+        flaggedAt: null,
+      });
+
+      const res = await request(app).get('/federation').query({ q: 'ALICE*localhost', type: 'name' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.account_id).toBe(ACCOUNT_ID);
+      expect(prisma.user.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ username: 'alice*localhost' }) }),
+      );
+    });
+
     test('falls back to the built-in registry for a seeded name', async () => {
       prisma.user.findFirst.mockResolvedValue(null);
 

@@ -16,11 +16,31 @@ jest.mock('../src/logger', () => ({
   },
 }));
 
+// Fake worker thread: an EventEmitter that records what the main thread sends.
+jest.mock('worker_threads', () => {
+  const { EventEmitter } = require('events');
+  class FakeWorker extends EventEmitter {
+    constructor(file) {
+      super();
+      this.file = file;
+      this.terminate = jest.fn(() => {
+        this.emit('exit', 1);
+        return Promise.resolve(1);
+      });
+      FakeWorker.instances.push(this);
+    }
+  }
+  FakeWorker.instances = [];
+  return { Worker: FakeWorker };
+});
+
 const cron = require('node-cron');
+const { Worker } = require('worker_threads');
 const { logger } = require('../src/logger');
 const {
   runCleanup,
   scheduleCleanupJob,
+  stopCleanupWorker,
   STALE_THRESHOLD_DAYS,
 } = require('../src/cleanup-cron');
 
@@ -138,44 +158,35 @@ describe('scheduleCleanupJob', () => {
   });
 
   it('registers a weekly Sunday-midnight cron job', () => {
-    scheduleCleanupJob({ user: {} });
+    scheduleCleanupJob();
     expect(cron.schedule).toHaveBeenCalledWith('0 0 * * 0', expect.any(Function));
     expect(logger.info).toHaveBeenCalledWith(
       '[cleanup-cron] Weekly cleanup job scheduled (Sundays at midnight).',
     );
   });
 
-  it('runs the purge and logs the result when the callback fires', async () => {
+  beforeEach(() => {
+    Worker.instances.length = 0;
+  });
+
+  it('runs the sweep in a worker thread and logs the result when the worker reports', async () => {
     let scheduledCallback;
     cron.schedule.mockImplementation((expr, cb) => {
       scheduledCallback = cb;
     });
 
-    const prisma = {
-      user: {
-        deleteMany: jest.fn().mockResolvedValue({ count: 2 }),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-      },
-      webhookDLQ: {
-        deleteMany: jest.fn().mockResolvedValue({ count: 4 }),
-      },
-    };
+    scheduleCleanupJob();
+    const running = scheduledCallback();
 
-    scheduleCleanupJob(prisma);
-    await scheduledCallback();
+    expect(Worker.instances).toHaveLength(1);
+    const worker = Worker.instances[0];
+    expect(worker.file).toMatch(/cleanup-worker\.js$/);
 
-    expect(prisma.user.deleteMany).toHaveBeenCalledTimes(1);
-    expect(prisma.webhookDLQ.deleteMany).toHaveBeenCalledTimes(1);
-    expect(logger.info).toHaveBeenCalledWith('Purge completed', {
-      table: 'User',
-      operation: 'deleteMany',
-      count: 2,
-    });
-    expect(logger.info).toHaveBeenCalledWith('Purge completed', {
-      table: 'User',
-      operation: 'updateMany',
-      count: 1,
-    });
+    worker.emit('message', { type: 'stats', pruned: 2, flagged: 1, dlqPruned: 4, total: 7 });
+    worker.emit('exit', 0);
+    await running;
+
+    expect(logger.info).toHaveBeenCalledWith('cleanup:complete', { count: 7 });
     expect(logger.info).toHaveBeenCalledWith('[cleanup-cron] Sweep complete', {
       pruned: 2,
       flagged: 1,
@@ -184,25 +195,84 @@ describe('scheduleCleanupJob', () => {
     });
   });
 
-  it('logs an error when the sweep fails', async () => {
+  it('logs an error when the worker reports a failed sweep', async () => {
     let scheduledCallback;
     cron.schedule.mockImplementation((expr, cb) => {
       scheduledCallback = cb;
     });
 
-    const prisma = {
-      user: {
-        deleteMany: jest.fn().mockRejectedValue(new Error('db down')),
-        updateMany: jest.fn(),
-      },
-      webhookDLQ: {
-        deleteMany: jest.fn(),
-      },
-    };
+    scheduleCleanupJob();
+    const running = scheduledCallback();
 
-    scheduleCleanupJob(prisma);
-    await scheduledCallback();
+    Worker.instances[0].emit('message', { type: 'error', message: 'db down' });
+    Worker.instances[0].emit('exit', 1);
+    await running;
 
     expect(logger.error).toHaveBeenCalledWith('[cleanup-cron] Sweep failed:', 'db down');
+    expect(logger.info).not.toHaveBeenCalledWith('cleanup:complete', expect.anything());
+  });
+
+  it('logs an error when the worker exits without reporting', async () => {
+    let scheduledCallback;
+    cron.schedule.mockImplementation((expr, cb) => {
+      scheduledCallback = cb;
+    });
+
+    scheduleCleanupJob();
+    const running = scheduledCallback();
+
+    Worker.instances[0].emit('exit', 1);
+    await running;
+
+    expect(logger.error).toHaveBeenCalledWith(
+      '[cleanup-cron] Sweep failed:',
+      'cleanup worker exited with code 1',
+    );
+  });
+});
+
+describe('stopCleanupWorker', () => {
+  beforeEach(() => {
+    Worker.instances.length = 0;
+    jest.clearAllMocks();
+  });
+
+  it('resolves immediately when no sweep is running', async () => {
+    await expect(stopCleanupWorker()).resolves.toBeUndefined();
+  });
+
+  it('waits for an in-flight sweep to finish before resolving', async () => {
+    let scheduledCallback;
+    cron.schedule.mockImplementation((expr, cb) => {
+      scheduledCallback = cb;
+    });
+    scheduleCleanupJob();
+    const running = scheduledCallback();
+    const worker = Worker.instances[0];
+
+    const stopped = stopCleanupWorker(1000);
+    worker.emit('message', { type: 'stats', pruned: 0, flagged: 0, dlqPruned: 0, total: 0 });
+    worker.emit('exit', 0);
+    await stopped;
+    await running;
+
+    expect(worker.terminate).not.toHaveBeenCalled();
+  });
+
+  it('terminates the worker when the sweep outlives the grace period', async () => {
+    let scheduledCallback;
+    cron.schedule.mockImplementation((expr, cb) => {
+      scheduledCallback = cb;
+    });
+    scheduleCleanupJob();
+    const running = scheduledCallback();
+    const worker = Worker.instances[0];
+
+    const started = Date.now();
+    await stopCleanupWorker(20);
+    await running;
+
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(worker.terminate).toHaveBeenCalledTimes(1);
   });
 });

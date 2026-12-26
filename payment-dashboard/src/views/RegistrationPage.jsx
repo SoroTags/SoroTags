@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { API_BASE, apiErrorMessage, walletKit } from './shared'; // <-- 1. Import walletKit instead of Freighter
+import { API_BASE, apiErrorDetails, apiErrorMessage, walletKit } from './shared'; // <-- 1. Import walletKit instead of Freighter
 
 const USERNAME_REGEX = /^[a-zA-Z0-9]/;
 
@@ -115,14 +115,13 @@ function RegistrationPage({
     }
 
     if (cleaned.length < 3) {
-      setStatusMessage("Username must be at least 3 characters.", "error");
+      setUsernameError("Username must be at least 3 characters.");
       return;
     }
 
     if (!USERNAME_REGEX.test(cleaned)) {
-      setStatusMessage(
+      setUsernameError(
         "Username may only contain letters, numbers, hyphens, and underscores.",
-        "error",
       );
       return;
     }
@@ -238,7 +237,8 @@ function RegistrationPage({
           if (!response.ok) {
             if (response.status === 422) {
               const fieldErrors = { username: "", address: "" };
-              const errors = Array.isArray(data?.errors) ? data.errors : [];
+              // The API sends `error.details: [{ field, message }]` on 422.
+              const errors = apiErrorDetails(data);
               errors.forEach((entry) => {
                 const field = entry?.field || entry?.param;
                 const message = entry?.message || entry?.msg || "Invalid value.";
@@ -257,7 +257,7 @@ function RegistrationPage({
             }
 
             if (response.status === 409) {
-              setUsernameError("Username already taken");
+              setUsernameError(apiErrorMessage(data, "Username already taken"));
               setStatusMessage("", "neutral");
               return null;
             }
@@ -338,8 +338,12 @@ function RegistrationPage({
               }}
               placeholder="stellar-fan"
               autoComplete="off"
+              aria-invalid={usernameError ? "true" : undefined}
+              aria-describedby={usernameError ? "username-error" : undefined}
             />
-            {usernameError && <small className="field-error">{usernameError}</small>}
+            {usernameError && (
+              <small id="username-error" className="field-error">{usernameError}</small>
+            )}
           </label>
 
           <label className="field">

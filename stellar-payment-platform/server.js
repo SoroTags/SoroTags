@@ -16,7 +16,7 @@ const rateLimit = require("express-rate-limit");
 const { RedisStore } = require("rate-limit-redis");
 const { createClient } = require("redis");
 const { prisma, isPrismaConnectionError } = require("./prismaClient");
-const { scheduleCleanupJob } = require("./src/cleanup-cron");
+const { scheduleCleanupJob, stopCleanupWorker } = require("./src/cleanup-cron");
 const { scheduleSoftDeletePurgeJob } = require("./src/soft-delete-purge-cron");
 const { schedulePoolMonitoring } = require("./src/db-pool-monitor");
 const {
@@ -469,7 +469,7 @@ app.use(rejectNestedObjects);
 // Enable HTTP response compression for responses exceeding 1KB (1024 bytes)
 app.use(compression({ threshold: 1024 }));
 
-const cleanupJob = scheduleCleanupJob(prisma);
+const cleanupJob = scheduleCleanupJob();
 const softDeletePurgeJob = scheduleSoftDeletePurgeJob(prisma);
 const poolMonitor = schedulePoolMonitoring(prisma);
 shutdownController.registerWorker("pool-monitor", poolMonitor);
