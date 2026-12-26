@@ -67,6 +67,19 @@ const HORIZON_RECONNECT_JITTER = parseJitter(
   0.2,
 );
 
+// Event deduplication: prevents duplicate webhook/payment processing when
+// multiple watched accounts observe the same ledger transaction (e.g. sender
+// and recipient both registered) or when streams replay events after reconnect.
+const HORIZON_DEDUP_TTL_SEC = parsePositiveInt(
+  process.env.HORIZON_DEDUP_TTL_SEC,
+  86400,
+);
+const HORIZON_DEDUP_MAX_ENTRIES = parsePositiveInt(
+  process.env.HORIZON_DEDUP_MAX_ENTRIES,
+  10000,
+);
+const EVENT_DEDUP_PREFIX = 'horizon:event';
+
 /**
  * Compute a bounded exponential reconnect delay for a given (zero-based)
  * attempt number:
@@ -179,67 +192,9 @@ const saveCursor = async (pagingToken) => {
 // One payment can be delivered more than once: a payment between two
 // registered accounts appears in both accounts' streams, and a reconnect can
 // replay events. Each payment is claimed once per network, keyed by its
-// transaction hash and operation id (a transaction may carry several payment
-// operations, so the hash alone would collapse distinct payments).
-// Claims live in Redis when available (survives restarts) and fall back to a
-// bounded in-process set otherwise.
-const SEEN_EVENT_KEY_PREFIX = 'horizon:seen:';
-const SEEN_EVENT_TTL_SECONDS = 60 * 60 * 24 * 7;
-const SEEN_EVENT_MEMORY_LIMIT = 10000;
-const seenEventsInMemory = new Map();
-
-/**
- * Builds the de-duplication key for a payment event, or null when the event
- * lacks the identifiers needed to dedupe it.
- *
- * @param {object} payment Horizon payment record.
- * @returns {string|null}
- */
-const buildEventKey = (payment) => {
-  if (!payment || !payment.transaction_hash || !payment.id) return null;
-  return `${NETWORK}:${payment.transaction_hash}:${payment.id}`;
-};
-
-const claimInMemory = (key) => {
-  if (seenEventsInMemory.has(key)) return false;
-  seenEventsInMemory.set(key, true);
-  if (seenEventsInMemory.size > SEEN_EVENT_MEMORY_LIMIT) {
-    seenEventsInMemory.delete(seenEventsInMemory.keys().next().value);
-  }
-  return true;
-};
-
-/**
- * Atomically claims a payment event. Returns true only for the first claim
- * of a given event; repeat deliveries return false and must not be dispatched.
- *
- * @param {object} payment Horizon payment record.
- * @returns {Promise<boolean>}
- */
-const claimPaymentEvent = async (payment) => {
-  const key = buildEventKey(payment);
-  if (!key) {
-    logger.warn('[horizonListener] Payment event missing id or transaction_hash; cannot de-duplicate');
-    return true;
-  }
-
-  if (redisClient && redisClient.isOpen) {
-    try {
-      const result = await redisClient.set(`${SEEN_EVENT_KEY_PREFIX}${key}`, '1', {
-        NX: true,
-        EX: SEEN_EVENT_TTL_SECONDS,
-      });
-      return result === 'OK';
-    } catch (err) {
-      logger.warn(
-        { err },
-        '[horizonListener] Could not claim event in Redis; using in-memory de-duplication',
-      );
-    }
-  }
-
-  return claimInMemory(key);
-};
+// transaction hash (or ledger sequence + operation id as a fallback). Claims
+// live in Redis when available (survives restarts) and fall back to a
+// bounded in-process set otherwise. See claimHorizonEvent below.
 
 // ---------------------------------------------------------------------------
 // Horizon Health-Check Circuit Breaker
@@ -259,12 +214,153 @@ const activeStreams = new Map();
 const reconnectTimers = new Map();
 // Tracks the current reconnect attempt count per account.
 const reconnectAttempts = new Map();
+// Bounded in-memory deduplication map: dedupKey -> expiresAtMs.
+const seenEvents = new Map();
 // Set once shutdown begins so no new reconnects are scheduled.
 let shuttingDown = false;
 // Serves /metrics for this process when METRICS_PORT is set.
 let metricsServer = null;
 // Handle for the periodic account-sync interval so shutdown can clear it.
 let pollInterval = null;
+
+// ---------------------------------------------------------------------------
+// Event Deduplication (by network + ledger transaction)
+// ---------------------------------------------------------------------------
+
+/**
+ * Build a canonical deduplication key scoped by Stellar network and ledger
+ * transaction hash so the same transaction is never processed twice across
+ * multiple watched account streams or reconnect replays, while keeping
+ * different networks isolated.
+ *
+ * @param {object} payment
+ * @param {string} [network=NETWORK]
+ * @returns {string | null}
+ */
+const buildEventDedupKey = (payment, network = NETWORK) => {
+  if (!payment || typeof payment !== 'object') return null;
+
+  const normalizedNetwork =
+    (typeof network === 'string' && network.trim().toLowerCase()) || 'testnet';
+
+  const txHash =
+    typeof payment.transaction_hash === 'string'
+      ? payment.transaction_hash.trim().toLowerCase()
+      : '';
+
+  if (txHash) {
+    return `${EVENT_DEDUP_PREFIX}:${normalizedNetwork}:${txHash}`;
+  }
+
+  const opId = String(payment.id || payment.paging_token || '').trim();
+  const ledger = payment.ledger ?? payment.ledger_sequence ?? payment.ledger_attr;
+  if (ledger !== undefined && ledger !== null && String(ledger).trim() && opId) {
+    return `${EVENT_DEDUP_PREFIX}:${normalizedNetwork}:ledger:${String(ledger).trim()}:${opId}`;
+  }
+  if (opId) {
+    return `${EVENT_DEDUP_PREFIX}:${normalizedNetwork}:op:${opId}`;
+  }
+
+  return null;
+};
+
+const pruneSeenEvents = (now, maxEntries = HORIZON_DEDUP_MAX_ENTRIES) => {
+  for (const [key, expiresAt] of seenEvents) {
+    if (expiresAt <= now) {
+      seenEvents.delete(key);
+    }
+  }
+  while (seenEvents.size >= maxEntries) {
+    const oldestKey = seenEvents.keys().next().value;
+    if (oldestKey === undefined) break;
+    seenEvents.delete(oldestKey);
+  }
+};
+
+const isRedisUsable = (client) =>
+  Boolean(
+    client &&
+      typeof client.set === 'function' &&
+      client.isOpen !== false &&
+      client.isReady !== false,
+  );
+
+/**
+ * Atomically claim a Horizon payment event for processing.
+ * Checks and marks the bounded in-memory map synchronously before any await
+ * (preventing same-tick races between sender/recipient streams), then enforces
+ * cross-instance deduplication via Redis SET NX EX when Redis is available.
+ *
+ * @param {object} payment
+ * @param {object} [options]
+ * @returns {Promise<{ duplicate: boolean, key: string | null, source: string } >}
+ */
+const claimHorizonEvent = async (
+  payment,
+  {
+    network = NETWORK,
+    redis = redisClient,
+    ttlSec = HORIZON_DEDUP_TTL_SEC,
+    maxEntries = HORIZON_DEDUP_MAX_ENTRIES,
+    now = Date.now(),
+  } = {},
+) => {
+  const key = buildEventDedupKey(payment, network);
+  if (!key) {
+    return { duplicate: false, key: null, source: 'none' };
+  }
+
+  const existingExpiry = seenEvents.get(key);
+  if (existingExpiry !== undefined && existingExpiry > now) {
+    return { duplicate: true, key, source: 'memory' };
+  }
+
+  pruneSeenEvents(now, maxEntries);
+  seenEvents.set(key, now + ttlSec * 1000);
+
+  if (isRedisUsable(redis)) {
+    try {
+      const setResult = await redis.set(key, '1', { NX: true, EX: ttlSec });
+      if (setResult === null) {
+        return { duplicate: true, key, source: 'redis' };
+      }
+      return { duplicate: false, key, source: 'redis' };
+    } catch (err) {
+      logger.warn(
+        { err, dedupKey: key },
+        '[horizonListener] Redis dedup check failed; falling back to in-memory dedup',
+      );
+    }
+  }
+
+  return { duplicate: false, key, source: 'memory' };
+};
+
+/**
+ * Release a previously claimed deduplication key (used when downstream
+ * dispatch fails so a reconnect replay can retry safely).
+ *
+ * @param {string | null} key
+ * @param {object} [options]
+ */
+const releaseHorizonEvent = async (key, { redis = redisClient } = {}) => {
+  if (!key) return;
+  seenEvents.delete(key);
+  if (isRedisUsable(redis) && typeof redis.del === 'function') {
+    try {
+      await redis.del(key);
+    } catch (err) {
+      logger.warn(
+        { err, dedupKey: key },
+        '[horizonListener] Could not release dedup key in Redis',
+      );
+    }
+  }
+};
+
+const resetDedupState = () => {
+  seenEvents.clear();
+};
 
 // ---------------------------------------------------------------------------
 // Formatting Helpers
@@ -362,46 +458,6 @@ const scheduleReconnect = (accountId) => {
 let paymentQueue = Promise.resolve();
 
 /**
- * Claims a payment event and, only if it is new, logs it and dispatches
- * webhooks. Duplicates are skipped so recipients never get a second copy.
- *
- * @param {object} payment
- * @param {string} accountId  Account whose stream delivered the event.
- */
-const handlePaymentEvent = async (payment, accountId) => {
-  // Persist the cursor before dispatching so a crash after dispatch
-  // doesn't re-deliver the same event on the next restart.
-  if (payment.paging_token) {
-    saveCursor(payment.paging_token);
-  }
-
-  // A successful event means the connection is healthy again.
-  reconnectAttempts.set(accountId, 0);
-
-  const isNew = await claimPaymentEvent(payment);
-  if (!isNew) {
-    logger.info(
-      `[${timestamp()}] ↩️  Skipping duplicate payment event for tx ${payment.transaction_hash} (op ${payment.id})`,
-    );
-    return;
-  }
-
-  logger.info(formatPayment(payment, accountId));
-
-  dispatchPaymentWebhooks({
-    prisma,
-    poolGetFn: poolGet,
-    poolRunFn: poolRun,
-    payment,
-  }).catch((err) =>
-    logger.error(
-      `[${timestamp()}] ⚠️  Webhook dispatch failed for tx ${payment.transaction_hash}:`,
-      err?.message || err,
-    ),
-  );
-};
-
-/**
  * Queues a payment event for ordered, de-duplicated handling.
  *
  * @param {object} payment
@@ -416,6 +472,95 @@ const enqueuePaymentEvent = (payment, accountId) => {
         err?.message || err,
       ),
     );
+};
+
+/**
+ * Process a single payment event from a Horizon SSE stream with deduplication
+ * scoped by network and ledger transaction.
+ *
+ * @param {object} payment
+ * @param {string} accountId
+ * @param {object} [options]
+ */
+const handlePaymentEvent = async (payment, accountId, options = {}) => {
+  if (!payment || (payment.type !== 'payment' && payment.type_i !== 1)) {
+    return { processed: false, duplicate: false, reason: 'non_payment' };
+  }
+
+  if (payment.transaction_successful === false) {
+    logger.debug(
+      { accountId, transactionHash: payment.transaction_hash },
+      '[horizonListener] Ignoring unsuccessful Horizon ledger transaction',
+    );
+    return { processed: false, duplicate: false, reason: 'failed_transaction' };
+  }
+
+  const network = options.network || NETWORK;
+  const redis = options.redis !== undefined ? options.redis : redisClient;
+  const dispatchFn = options.dispatchFn || dispatchPaymentWebhooks;
+
+  const claim = await claimHorizonEvent(payment, {
+    network,
+    redis,
+    ttlSec: options.ttlSec,
+    maxEntries: options.maxEntries,
+    now: options.now,
+  });
+
+  // Persist cursor and reset reconnect backoff even on duplicates so the stream
+  // advances cleanly past already-handled ledger transactions.
+  if (payment.paging_token) {
+    saveCursor(payment.paging_token);
+  }
+  reconnectAttempts.set(accountId, 0);
+
+  if (claim.duplicate) {
+    logger.debug(
+      {
+        network,
+        accountId,
+        transactionHash: payment.transaction_hash,
+        dedupKey: claim.key,
+        source: claim.source,
+      },
+      '[horizonListener] Skipping duplicate Horizon payment event',
+    );
+    return {
+      processed: false,
+      duplicate: true,
+      key: claim.key,
+      source: claim.source,
+    };
+  }
+
+  logger.info(formatPayment(payment, accountId));
+
+  try {
+    await dispatchFn({
+      prisma,
+      poolGetFn: poolGet,
+      poolRunFn: poolRun,
+      payment,
+    });
+    return {
+      processed: true,
+      duplicate: false,
+      key: claim.key,
+      source: claim.source,
+    };
+  } catch (err) {
+    logger.error(
+      `[${timestamp()}] ⚠️  Webhook dispatch failed for tx ${payment.transaction_hash}:`,
+      err?.message || err,
+    );
+    await releaseHorizonEvent(claim.key, { redis });
+    return {
+      processed: false,
+      duplicate: false,
+      key: claim.key,
+      error: err,
+    };
+  }
 };
 
 /**
@@ -798,8 +943,15 @@ module.exports = {
   loadCursor,
   saveCursor,
   CURSOR_KEY,
-  buildEventKey,
-  claimPaymentEvent,
+  NETWORK,
+  EVENT_DEDUP_PREFIX,
+  HORIZON_DEDUP_TTL_SEC,
+  HORIZON_DEDUP_MAX_ENTRIES,
+  buildEventDedupKey,
+  claimHorizonEvent,
+  releaseHorizonEvent,
+  resetDedupState,
+  handlePaymentEvent,
   watchAccount,
   syncWatchedAccounts,
   reconnectDelay,
