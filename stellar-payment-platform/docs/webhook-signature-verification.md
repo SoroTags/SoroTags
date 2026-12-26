@@ -104,3 +104,17 @@ Payment-state events are sent to the webhooks registered for the intent's `to` a
 - [ ] Ensure the raw request body is used for HMAC computation.
 - [ ] Use constant-time comparison for signature checks.
 - [ ] Remove any code paths that skip verification when the canonical header is missing.
+
+## Delivery History
+
+Endpoint owners can review recent delivery attempts for a webhook they registered:
+
+```
+GET /v1/webhooks/{id}/deliveries?limit=20&cursor=<id>
+```
+
+- Authenticated the same way as `GET /v1/webhooks` (API key owner or username signature).
+- Results are newest first. `limit` defaults to 20 and is capped at 100; a non-positive or non-numeric `limit` returns `400 INVALID_INPUT`.
+- Pass the returned `nextCursor` as `cursor` to fetch the next page. `hasMore` is `true` while more pages exist.
+- A webhook the caller does not own (or that does not exist) returns `404`. Delivery rows for other users' endpoints are never returned.
+- Each delivery includes `id`, `event_type`, `status` (`pending`, `delivered` or `dead_letter`), `attempt_count`, `last_error`, `delivered_at` and `created_at`. Event payloads are not returned.

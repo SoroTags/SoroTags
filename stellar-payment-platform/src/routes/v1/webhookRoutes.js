@@ -413,6 +413,118 @@ router.get('/webhooks', asyncHandler(async (req, res, next) => {
   }
 }));
 
+/**
+ * @openapi
+ * /webhooks/{id}/deliveries:
+ *   get:
+ *     tags:
+ *       - v1
+ *     description: GET /webhooks/{id}/deliveries — paginated delivery history for one webhook owned by the authenticated caller. Payloads are not included.
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: limit
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *           maximum: 100
+ *       - in: query
+ *         name: cursor
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Success
+ *       400:
+ *         description: Invalid limit parameter
+ *       404:
+ *         description: Webhook not found for the caller
+ */
+router.get('/webhooks/:id/deliveries', asyncHandler(async (req, res, next) => {
+  try {
+    if (!req.is('application/json') && Object.keys(req.body || {}).length > 0) {
+      return res.status(415).json({ error: 'Unsupported Media Type. Please send application/json' });
+    }
+
+    const user = await resolveWebhookListOwner(req);
+    const id = typeof req.params?.id === 'string' ? req.params.id.trim() : '';
+    if (!id) {
+      return res.status(400).json({ error: 'Webhook id is required in URL path.' });
+    }
+    const limit = parseWebhookLimit(req.query?.limit);
+    const cursor = typeof req.query?.cursor === 'string' && req.query.cursor.trim()
+      ? req.query.cursor.trim()
+      : null;
+
+    // Ownership gate: a webhook the caller does not own is reported as missing,
+    // so deliveries for other users' endpoints are never readable.
+    const owned = await prisma.webhook.findFirst({
+      where: { id, username: user.username },
+      select: { id: true },
+    });
+    if (!owned) {
+      return res.status(404).json({ error: 'Webhook not found.' });
+    }
+
+    const findArgs = {
+      where: { merchantId: id },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit + 1,
+      select: {
+        id: true,
+        eventType: true,
+        status: true,
+        attemptCount: true,
+        lastError: true,
+        deliveredAt: true,
+        createdAt: true,
+      },
+    };
+    if (cursor) {
+      findArgs.cursor = { id: cursor };
+      findArgs.skip = 1;
+    }
+    const rows = await prisma.webhookEvent.findMany(findArgs);
+
+    const hasMore = rows.length > limit;
+    const pageItems = hasMore ? rows.slice(0, limit) : rows;
+    const nextCursor = hasMore ? pageItems[pageItems.length - 1].id : null;
+
+    const toIso = (value) => (value ? (value instanceof Date ? value : new Date(value)).toISOString() : null);
+
+    return res.status(200).json({
+      ok: true,
+      webhookId: id,
+      deliveries: pageItems.map((row) => ({
+        id: row.id,
+        event_type: row.eventType,
+        status: row.status,
+        attempt_count: row.attemptCount,
+        last_error: row.lastError,
+        delivered_at: toIso(row.deliveredAt),
+        created_at: toIso(row.createdAt),
+      })),
+      nextCursor,
+      hasMore,
+      pagination: {
+        limit,
+        nextCursor,
+        hasMore,
+      },
+    });
+  } catch (err) {
+    if (err.statusCode) return next(err);
+    logger.error('[webhooks] GET /webhooks/:id/deliveries failed:', err.message);
+    const generic = new Error('Failed to list webhook deliveries');
+    generic.statusCode = 500;
+    return next(generic);
+  }
+}));
+
 
 /**
  * @openapi
