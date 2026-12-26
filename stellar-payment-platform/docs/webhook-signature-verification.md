@@ -2,6 +2,10 @@
 
 Every webhook delivery from the Stellar Tags payment platform is signed so that merchants can verify the payload originated from us and was not tampered with in transit.
 
+## When `payment.received` Is Sent
+
+A `payment.received` webhook is dispatched only after the payment is settled: the Stellar transaction must have succeeded on-ledger (Horizon reports `transaction_successful: false` for failed transactions). Payments from failed transactions never produce a webhook, so merchants will not be notified of funds that did not arrive.
+
 ## Signature Headers
 
 Each delivery includes the signature in **two** HTTP headers:
