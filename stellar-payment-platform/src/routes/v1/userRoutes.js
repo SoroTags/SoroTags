@@ -2,6 +2,7 @@ const express = require("express");
 const xss = require("xss");
 const { StrKey } = require("@stellar/stellar-sdk");
 const { prisma, withTransaction } = require("../../../prismaClient");
+const { usernamePolicy } = require("../../config/usernamePolicy");
 const {
   verifyMultiSignerThreshold,
   fetchAccountSigners,
@@ -196,11 +197,11 @@ router.post(
     const usernameLocalPart = username.includes("*")
       ? username.split("*")[0]
       : username;
-    if (usernameLocalPart.length < 3) {
+    if (usernameLocalPart.length < usernamePolicy.minLength) {
       return next(
         new ApiError(
           "INVALID_INPUT",
-          "Username must be at least 3 characters long.",
+          `Username must be at least ${usernamePolicy.minLength} characters long.`,
         ),
       );
     }
