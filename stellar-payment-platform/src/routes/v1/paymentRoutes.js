@@ -4,6 +4,7 @@ const { prisma } = require('../../../prismaClient');
 const { validateSchema } = require('../../middleware/validateSchema');
 const { requireJson } = require('../../middleware/requireJson');
 const { asyncHandler } = require('../../middleware/asyncHandler');
+const { ApiError } = require('../../errors');
 const { paymentIntentSchema, bulkPaymentSchema } = require('../../schemas/paymentSchema');
 const { StrKey } = require('@stellar/stellar-sdk');
 const { logger } = require('../../logger');
@@ -13,7 +14,7 @@ const {
   cancelPaymentIntent,
 } = require('../../services/paymentIntentStateMachine');
 
-const cancelPaymentIntentParamsSchema = z.object({
+const paymentIntentIdParamsSchema = z.object({
   id: z.string().trim().min(1, 'Payment intent id is required').max(128),
 });
 
@@ -155,6 +156,59 @@ module.exports = (redisClient) => {
   }
 }));
 
+  const getPaymentIntentHandler = asyncHandler(async (req, res, next) => {
+    const params = paymentIntentIdParamsSchema.safeParse(req.params);
+    if (!params.success) {
+      return next(new ApiError('INVALID_INPUT', params.error.issues[0].message));
+    }
+    const { id } = params.data;
+    const intent = await prisma.paymentIntent.findUnique({ where: { id } });
+    if (!intent) {
+      return next(new ApiError('NOT_FOUND', `Payment intent ${id} not found`));
+    }
+    return res.status(200).json({
+      ok: true,
+      data: {
+        id: intent.id,
+        external_id: intent.externalId,
+        from: intent.from,
+        to: intent.to,
+        amount: intent.amount,
+        asset: intent.asset,
+        memo_type: intent.memoType,
+        memo: intent.memo,
+        metadata: intent.metadata,
+        status: intent.status,
+        created_at: intent.createdAt,
+      },
+    });
+  });
+
+  /**
+   * @openapi
+   * /payments/{id}:
+   *   get:
+   *     tags:
+   *       - v1
+   *     summary: Retrieve a payment intent by id
+   *     description: Returns the payment intent identified by the path id. Returns 404 if no payment intent exists with that id.
+   *     parameters:
+   *       - in: path
+   *         name: id
+   *         required: true
+   *         schema:
+   *           type: string
+   *     responses:
+   *       200:
+   *         description: Payment intent found
+   *       400:
+   *         description: Invalid payment intent id
+   *       404:
+   *         description: Payment intent not found
+   */
+  router.get('/payments/:id', getPaymentIntentHandler);
+  router.get('/payment-intents/:id', getPaymentIntentHandler);
+
   const cancelHandler = asyncHandler(async (req, res) => {
     const { id } = req.params;
     const reason = req.body && typeof req.body === 'object' ? req.body.reason : undefined;
@@ -190,7 +244,7 @@ module.exports = (redisClient) => {
   router.post(
     '/payments/:id/cancel',
     validateSchema({
-      params: cancelPaymentIntentParamsSchema,
+      params: paymentIntentIdParamsSchema,
       body: cancelPaymentIntentBodySchema,
     }),
     cancelHandler,
@@ -199,7 +253,7 @@ module.exports = (redisClient) => {
   router.post(
     '/payment-intents/:id/cancel',
     validateSchema({
-      params: cancelPaymentIntentParamsSchema,
+      params: paymentIntentIdParamsSchema,
       body: cancelPaymentIntentBodySchema,
     }),
     cancelHandler,
