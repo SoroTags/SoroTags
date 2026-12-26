@@ -749,7 +749,7 @@ Reports which build is running, to confirm a deployment or match an incident to 
 Prometheus scrape endpoint, served in the Prometheus text format. Exempt from the
 rate limiter so a scraper on a fixed interval is never throttled.
 - **Headers:** `Authorization: Bearer <METRICS_TOKEN>` (required when `METRICS_TOKEN` is set).
-- **Returns:** all metrics below, prefixed `stellar_tags_`.
+- **Returns:** all metrics below, prefixed `stellar_tags_` except for the `webhook_*` metrics, which have no prefix.
 - **Status Codes:**
   - `200 OK`: Metrics returned.
   - `401 Unauthorized`: `METRICS_TOKEN` is set and the bearer token is missing or wrong.
@@ -784,10 +784,18 @@ also connects from `127.0.0.1`, so set `METRICS_TOKEN` in that setup.
 | `db_pool_connections_idle` | gauge | Connections open but unused |
 | `db_pool_queries_waiting` | gauge | Queries queued waiting for a connection |
 | `redis_connections_active` | gauge | `1` while Redis is ready for commands, else `0` |
+| `webhook_deliveries_total` | counter | Webhook deliveries by final outcome, `status` = `success` or `failure` (no retries left) |
+| `webhook_delivery_duration_seconds` | histogram | Duration of each webhook delivery attempt |
+| `webhook_dlq_size` | gauge | Dead-lettered webhooks not yet replayed |
 
 Memory and CPU come from `prom-client`'s default collectors. The pool gauges read
 Prisma's `$metrics` (which requires the `metrics` preview feature in
 `schema.prisma`) and report `0` when it is unavailable.
+
+Webhooks are delivered by the Horizon listener (`npm run listener`), not the API
+server. Set `METRICS_PORT` for the listener and add it as a second scrape target;
+the API server's own `webhook_deliveries_total` and
+`webhook_delivery_duration_seconds` stay at zero. `METRICS_TOKEN` applies to both.
 
 ### Monitoring and alerts
 
@@ -847,6 +855,9 @@ The repository includes a dedicated CLI tool (`scripts/deploy.js` and `./scripts
 # Dry-run deployment (simulates workflow without on-chain transactions)
 ./scripts/deploy_contract.sh deploy --network testnet --dry-run
 
+# Rehearse a mainnet deployment by calling the Node.js CLI directly
+node scripts/deploy.js --network mainnet --dry-run
+
 # Deploy with custom admin and funding source
 ./scripts/deploy_contract.sh deploy --network testnet --source S... --admin G... --treasury G...
 
@@ -859,6 +870,14 @@ The repository includes a dedicated CLI tool (`scripts/deploy.js` and `./scripts
 # Compile and optimize WASM only
 ./scripts/deploy_contract.sh build
 ```
+
+### Dry run (`--dry-run`)
+
+`--dry-run` rehearses a deployment without making RPC calls, submitting transactions, or changing any config file:
+
+- The contract WASM is still compiled, optimized, and checked against `payment_router/wasm.sha256`. A failed build or a hash mismatch fails the dry run.
+- Each skipped step (deploy, initialize, config updates) is logged as `[DRY RUN] Would execute: ...`.
+- A missing `--admin`, `--treasury`, or hash manifest is reported as a warning, because a real deployment would abort on it.
 
 ### Automation & Config Updates
 

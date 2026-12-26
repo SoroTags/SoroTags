@@ -5,6 +5,7 @@ const { Queue, Worker, UnrecoverableError } = require('bullmq');
 const { createRedisConnection } = require('./config/redis');
 const { logger } = require('./logger');
 const { decryptSecret } = require('./utils/webhookSecret');
+const { webhookDeliveriesTotal, webhookDeliveryDuration } = require('./metrics');
 const {
   shouldFallbackToLocalRegistry,
   exponentialDelay,
@@ -575,8 +576,13 @@ const processWebhookJob = async (job, { prisma, poolRunFn }) => {
   const now = new Date();
   const webhookEventId = await recordWebhookEventAttempt(prisma, webhook, payload);
 
+  const stopTimer = webhookDeliveryDuration.startTimer();
   try {
-    await sendWebhook(webhook.url, payload, webhook.secret);
+    try {
+      await sendWebhook(webhook.url, payload, webhook.secret);
+    } finally {
+      stopTimer();
+    }
   } catch (error) {
     await prisma.webhookEvent.update({
       where: { id: webhookEventId },
@@ -608,6 +614,7 @@ const processWebhookJob = async (job, { prisma, poolRunFn }) => {
     where: { id: webhookEventId },
     data: { status: 'delivered', lastError: null, deliveredAt: now },
   });
+  webhookDeliveriesTotal.inc({ status: 'success' });
 
   try {
     await markWebhookSuccess(prisma, poolRunFn, webhook.id, now);
@@ -681,11 +688,14 @@ const startWebhookWorker = ({ prisma, poolRunFn }) => {
   webhookWorker.on('failed', async (job, error) => {
     const maxAttempts = job?.opts?.attempts || MAX_WEBHOOK_ATTEMPTS;
     const attemptsMade = job?.attemptsMade ?? 1;
+    const exhausted = attemptsMade >= maxAttempts || error?.retryable === false;
 
-    if (
-      (attemptsMade >= maxAttempts || error?.retryable === false) &&
-      job?.data?.webhook
-    ) {
+    // SSRF rejections are never retried either, so they are final failures too.
+    if (job?.data?.webhook && (exhausted || error?.code === SSRF_ERROR_CODE)) {
+      webhookDeliveriesTotal.inc({ status: 'failure' });
+    }
+
+    if (exhausted && job?.data?.webhook) {
       logger.error(`[webhook-worker] Delivery failed job=${job?.id || 'unknown'}: ${error.message}; retries exhausted (${attemptsMade}/${maxAttempts})`);
       try {
         await moveToDLQ(prisma, poolRunFn, job.data.webhook, error);

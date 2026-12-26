@@ -36,6 +36,9 @@ global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200 });
 
 process.env.NODE_ENV = 'test';
 const { app } = require('../server');
+const { prisma } = require('../prismaClient');
+const { setMetricsSources } = require('../src/metrics');
+const { processWebhookJob } = require('../src/webhookWorker');
 
 const VALID_TOKEN = 'test-metrics-secret';
 
@@ -414,6 +417,68 @@ describe('Prometheus Metrics Endpoint', () => {
       expect(metricsText).toContain('stellar_tags_http_request_duration_seconds_sum');
       // Verify the sum contains a numeric value
       expect(metricsText).toMatch(/stellar_tags_http_request_duration_seconds_sum{.*}.*[\d.]+/);
+    });
+  });
+
+  describe('Webhook metrics', () => {
+    const readValue = async (series) => {
+      const { text } = await request(app).get('/metrics');
+      const line = text.split('\n').find((l) => l.startsWith(`${series} `));
+      return Number(line.slice(series.length + 1));
+    };
+
+    test('should expose all three webhook metrics', async () => {
+      const { text } = await request(app).get('/metrics');
+
+      expect(text).toContain('# TYPE webhook_deliveries_total counter');
+      expect(text).toContain('# TYPE webhook_delivery_duration_seconds histogram');
+      expect(text).toContain('# TYPE webhook_dlq_size gauge');
+    });
+
+    test('should count and time a successful delivery', async () => {
+      const success = 'webhook_deliveries_total{status="success"}';
+      const attempts = 'webhook_delivery_duration_seconds_count';
+      const successBefore = await readValue(success);
+      const attemptsBefore = await readValue(attempts);
+
+      await processWebhookJob(
+        {
+          // A public IP literal, so the SSRF guard needs no DNS lookup.
+          data: {
+            webhook: { id: 'wh-1', url: 'https://93.184.216.34/hook', secret: 'secret' },
+            payload: { event: 'payment.received', event_id: 'evt-1' },
+          },
+          attemptsMade: 0,
+        },
+        {
+          prisma: {
+            webhook: { update: jest.fn().mockResolvedValue({}) },
+            webhookEvent: {
+              findFirst: jest.fn().mockResolvedValue({ id: 'event-1' }),
+              update: jest.fn().mockResolvedValue({}),
+            },
+          },
+          poolRunFn: jest.fn(),
+        },
+      );
+
+      expect(await readValue(success)).toBe(successBefore + 1);
+      expect(await readValue(attempts)).toBe(attemptsBefore + 1);
+    });
+
+    test('should report the current DLQ depth', async () => {
+      const count = jest.fn().mockResolvedValue(3);
+      setMetricsSources({ prisma: { webhookDLQ: { count } } });
+
+      try {
+        expect(await readValue('webhook_dlq_size')).toBe(3);
+        expect(count).toHaveBeenCalledWith({ where: { replayed: false } });
+
+        count.mockResolvedValue(1);
+        expect(await readValue('webhook_dlq_size')).toBe(1);
+      } finally {
+        setMetricsSources({ prisma });
+      }
     });
   });
 
